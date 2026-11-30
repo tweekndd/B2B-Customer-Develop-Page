@@ -56,6 +56,10 @@ function renderDetail(c) {
 
     document.getElementById('companyName').textContent = c.company_name;
     document.getElementById('country').textContent = c.country || '-';
+    const ocName = document.getElementById('outreachCustomerName');
+    if (ocName) ocName.textContent = c.company_name || '-';
+    const ocMeta = document.getElementById('outreachCustomerMeta');
+    if (ocMeta) ocMeta.textContent = [c.country, c.website].filter(Boolean).join(' · ') || '-';
     const siteEl = document.getElementById('website');
     if (c.website) {
         siteEl.href = 'https://' + _esc(c.website);

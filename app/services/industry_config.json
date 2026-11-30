@@ -2,42 +2,51 @@
     "version": "4.0",
     "industry": "general",
     "description": "全行业通用 B2B 客户挖掘与 AI Lead Qualification 配置中心。系统默认不绑定任何行业：识别「可能采购、分销、转售、集成我方产品/方案的 B2B 客户」（经销商/进口商/贸易商/终端采购方/承包商/集成商等）。所有关键词独立于行业，行业专属内容通过以下可选配置注入，无需改代码：(1) `product_keywords` 填入你的产品/方案关键词（会同步注入 AI 提示词与规则评分）；(2) `direct_competitors` 填入竞品名单（命中即排除）；(3) `existing_partner_signals` 填入现有渠道伙伴信号；(4) `product_mapping` 配置场景→产品映射。",
-
     "product_keywords": [],
-
     "scoring": {
         "industry_match": {
             "max_score": 30,
             "keywords": {
-                "distributor": 5,
-                "distributorship": 5,
-                "exclusive agent": 5,
-                "sales agent": 4,
-                "importer": 5,
-                "wholesaler": 4,
-                "wholesale": 3,
-                "trading company": 5,
-                "trading": 3,
-                "dealer": 4,
-                "reseller": 4,
-                "retailer": 2,
-                "oem": 3,
-                "odm": 3,
-                "procurement": 4,
-                "purchasing": 3,
-                "sourcing": 3,
-                "supply": 2,
+                "distributor": 1,
+                "distributorship": 1,
+                "exclusive agent": 1,
+                "procurement": 1,
+                "purchasing": 2,
+                "sourcing": 1,
+                "supply": 1,
                 "equipment": 2,
-                "machinery": 2,
                 "industrial": 1,
-                "trade": 2,
-                "import export": 4
+                "wastewater project": 5,
+                "water storage": 5,
+                "agriculture": 1,
+                "water industry": 5,
+                "wastewater treatment": 5
             }
         },
         "project_match": {
             "max_score": 20,
-            "detection_keywords": ["projects", "case studies", "case study", "references", "completed projects", "ongoing projects", "our projects", "tenders", "tender", "proof of concept", "turnkey"],
-            "content_keywords": ["equipment supply", "machinery supply", "procurement", "distributor", "importer", "trading company", "tender", "bidding"],
+            "detection_keywords": [
+                "projects",
+                "case studies",
+                "case study",
+                "references",
+                "completed projects",
+                "ongoing projects",
+                "our projects",
+                "tenders",
+                "tender",
+                "proof of concept",
+                "turnkey"
+            ],
+            "content_keywords": [
+                "equipment supply",
+                "machinery supply",
+                "procurement",
+                "distributor",
+                "tender",
+                "bidding",
+                "wastewater"
+            ],
             "has_project_base": 8,
             "has_content_match": 12,
             "low_relevance": 4,
@@ -48,22 +57,19 @@
         "company_type": {
             "max_score": 15,
             "types": {
-                "Distributor": 15,
-                "Importer": 15,
-                "Trading Company": 14,
-                "Wholesaler": 14,
-                "Dealer": 14,
-                "Exclusive Agent / Sales Agent": 15,
-                "EPC Contractor": 13,
+                "Trading Company": 5,
+                "Wholesaler": 5,
+                "Dealer": 5,
+                "Exclusive Agent / Sales Agent": 5,
+                "EPC Contractor": 15,
                 "System Integrator": 13,
-                "End User": 12,
-                "Retailer": 12,
                 "Contractor": 12,
-                "Manufacturer": 6,
-                "University/Research Lab": 3,
-                "Media/Consulting/Recruitment": 0,
-                "Direct Competitor": 0,
-                "Other": 0
+                "Wastewater Treatment Contractor": 15,
+                "Water Treatment Engineering Company": 15,
+                "Water Treatment Equipment Supplier": 10,
+                "Engineering Consultant": 5,
+                "Biogas Plant Contractor": 10,
+                "Aquaculture Farm Operator": 6
             }
         },
         "country": {
@@ -73,11 +79,26 @@
         "contact": {
             "max_score": 10,
             "tiers": [
-                {"min_emails": 0, "score": 0},
-                {"min_emails": 1, "score": 3},
-                {"min_emails": 2, "score": 5},
-                {"min_emails": 3, "score": 8},
-                {"min_emails": 4, "score": 10}
+                {
+                    "min_emails": 0,
+                    "score": 0
+                },
+                {
+                    "min_emails": 1,
+                    "score": 3
+                },
+                {
+                    "min_emails": 2,
+                    "score": 5
+                },
+                {
+                    "min_emails": 3,
+                    "score": 8
+                },
+                {
+                    "min_emails": 4,
+                    "score": 10
+                }
             ]
         },
         "price_inquiry": {
@@ -94,112 +115,348 @@
             "credibility": 5
         }
     },
-
     "product_fit": {
         "max_score": 30,
         "strong_keywords": [
-            "distributor", "distributorship", "exclusive agent", "sales agent",
-            "importer", "wholesaler", "wholesale", "trading company", "dealer",
-            "reseller", "stockist", "procurement", "procure", "purchasing",
-            "buying", "sourcing", "we buy", "brands we carry"
+            "distributor",
+            "distributorship",
+            "exclusive agent",
+            "sales agent",
+            "importer",
+            "wholesaler",
+            "wholesale",
+            "trading company",
+            "dealer",
+            "reseller",
+            "stockist",
+            "procurement",
+            "procure",
+            "purchasing",
+            "buying",
+            "sourcing",
+            "we buy",
+            "brands we carry"
         ],
         "mid_keywords": [
-            "supplier", "supply", "supplying", "product range", "product portfolio",
-            "our products", "our solutions", "catalog", "product catalogue",
-            "for sale", "in stock", "brands", "after-sales", "spare parts"
+            "supplier",
+            "supply",
+            "supplying",
+            "product range",
+            "product portfolio",
+            "our products",
+            "our solutions",
+            "catalog",
+            "product catalogue",
+            "for sale",
+            "in stock",
+            "brands",
+            "after-sales",
+            "spare parts"
         ],
         "weak_keywords": [
-            "products", "solutions", "equipment", "machinery", "services", "industrial"
+            "products",
+            "solutions",
+            "equipment",
+            "machinery",
+            "services",
+            "industrial"
         ],
         "action_verbs": [
-            "provide", "provides", "supply", "supplies", "distribute", "distributes",
-            "import", "imports", "export", "exports", "sell", "sells", "offer",
-            "offers", "stock", "stocks", "source", "sources", "integrate",
-            "integrates", "purchase", "purchases"
+            "provide",
+            "provides",
+            "supply",
+            "supplies",
+            "distribute",
+            "distributes",
+            "import",
+            "imports",
+            "export",
+            "exports",
+            "sell",
+            "sells",
+            "offer",
+            "offers",
+            "stock",
+            "stocks",
+            "source",
+            "sources",
+            "integrate",
+            "integrates",
+            "purchase",
+            "purchases"
         ]
     },
-
     "application_fit": {
         "max_score": 20,
         "strong_keywords": [
-            "turnkey project", "turnkey solution", "epc", "project supply",
-            "tender", "tenders", "bid", "bidding", "procurement project",
-            "case studies", "success stories", "installations", "installed base",
-            "commissioning", "equipment supply", "ongoing projects"
+            "turnkey project",
+            "turnkey solution",
+            "epc",
+            "project supply",
+            "tender",
+            "tenders",
+            "bid",
+            "bidding",
+            "procurement project",
+            "case studies",
+            "success stories",
+            "installations",
+            "installed base",
+            "commissioning",
+            "equipment supply",
+            "ongoing projects"
         ],
         "mid_keywords": [
-            "projects", "project", "case study", "references", "deployment",
-            "installation", "maintenance", "training", "after-sales service",
-            "spare parts", "after sales", "service center", "technical support"
+            "projects",
+            "project",
+            "case study",
+            "references",
+            "deployment",
+            "installation",
+            "maintenance",
+            "training",
+            "after-sales service",
+            "spare parts",
+            "after sales",
+            "service center",
+            "technical support"
         ],
         "weak_keywords": [
-            "services", "support", "application", "solutions", "engineering"
+            "services",
+            "support",
+            "application",
+            "solutions",
+            "engineering"
         ]
     },
-
     "commercial_probability": {
         "max_score": 15,
         "strong_keywords": [
-            "request a quote", "get a quote", "rfq", "quote request", "request price",
-            "contact for price", "tender", "tenders", "bid", "bidding", "procurement",
-            "purchase order", "call for suppliers", "become a distributor",
-            "distributor opportunities", "dealer network", "channel partners",
-            "partner with us", "supplier portal", "request quotation"
+            "request a quote",
+            "get a quote",
+            "rfq",
+            "quote request",
+            "request price",
+            "contact for price",
+            "tender",
+            "tenders",
+            "bid",
+            "bidding",
+            "procurement",
+            "purchase order",
+            "call for suppliers",
+            "become a distributor",
+            "distributor opportunities",
+            "dealer network",
+            "channel partners",
+            "partner with us",
+            "supplier portal",
+            "request quotation"
         ],
         "mid_keywords": [
-            "solution", "solutions", "customer", "customers", "project", "projects",
-            "implementation", "distributor", "dealer", "partnership", "for sale",
-            "brands", "catalog", "trade inquiry", "business cooperation"
+            "solution",
+            "solutions",
+            "customer",
+            "customers",
+            "project",
+            "projects",
+            "implementation",
+            "distributor",
+            "dealer",
+            "partnership",
+            "for sale",
+            "brands",
+            "catalog",
+            "trade inquiry",
+            "business cooperation"
         ]
     },
-
     "technical_fit": {
         "max_score": 10,
         "keywords": [
-            "iso", "ce certified", "certified", "certification", "quality",
-            "quality control", "quality assurance", "qc", "qa", "engineer",
-            "engineering", "technical team", "after-sales service", "oem", "odm",
-            "export markets", "global markets", "warehousing", "logistics",
-            "testing", "rd", "research and development", "rd center",
-            "standardization", "compliance"
+            "iso",
+            "ce certified",
+            "certified",
+            "certification",
+            "quality",
+            "quality control",
+            "quality assurance",
+            "qc",
+            "qa",
+            "engineer",
+            "engineering",
+            "technical team",
+            "after-sales service",
+            "oem",
+            "odm",
+            "export markets",
+            "global markets",
+            "warehousing",
+            "logistics",
+            "testing",
+            "rd",
+            "research and development",
+            "rd center",
+            "standardization",
+            "compliance"
         ],
-        "strong_keywords": ["iso", "oem", "odm", "quality control", "quality assurance", "after-sales service"]
+        "strong_keywords": [
+            "iso",
+            "oem",
+            "odm",
+            "quality control",
+            "quality assurance",
+            "after-sales service"
+        ]
     },
-
     "credibility": {
         "max_score": 5,
         "signals": [
-            {"name": "contact", "keywords": ["contact us", "contact", "phone", "telephone", "email", "address", "located in"], "score": 1},
-            {"name": "cases", "keywords": ["case studies", "case study", "customers", "clients", "success story", "testimonial", "references"], "score": 1},
-            {"name": "certifications", "keywords": ["iso", "certified", "certification", "partner", "award", "accreditation"], "score": 1},
-            {"name": "about", "keywords": ["about us", "our team", "founded", "established", "company profile", "since 19", "since 20", "years of experience"], "score": 1},
-            {"name": "physical_office", "keywords": ["headquarters", "head office", "our office", "facility", "address", "location"], "score": 1}
+            {
+                "name": "contact",
+                "keywords": [
+                    "contact us",
+                    "contact",
+                    "phone",
+                    "telephone",
+                    "email",
+                    "address",
+                    "located in"
+                ],
+                "score": 1
+            },
+            {
+                "name": "cases",
+                "keywords": [
+                    "case studies",
+                    "case study",
+                    "customers",
+                    "clients",
+                    "success story",
+                    "testimonial",
+                    "references"
+                ],
+                "score": 1
+            },
+            {
+                "name": "certifications",
+                "keywords": [
+                    "iso",
+                    "certified",
+                    "certification",
+                    "partner",
+                    "award",
+                    "accreditation"
+                ],
+                "score": 1
+            },
+            {
+                "name": "about",
+                "keywords": [
+                    "about us",
+                    "our team",
+                    "founded",
+                    "established",
+                    "company profile",
+                    "since 19",
+                    "since 20",
+                    "years of experience"
+                ],
+                "score": 1
+            },
+            {
+                "name": "physical_office",
+                "keywords": [
+                    "headquarters",
+                    "head office",
+                    "our office",
+                    "facility",
+                    "address",
+                    "location"
+                ],
+                "score": 1
+            }
         ]
     },
-
     "direct_competitors": [],
-
     "existing_partner_signals": [],
-
     "exclusion_signals": [
-        {"name": "recruitment", "keywords": ["recruitment", "staffing", "headhunter", "job board", "vacancy", "careers"]},
-        {"name": "media", "keywords": ["news website", "news portal", "media company", "magazine", "press release"]},
-        {"name": "marketing_agency", "keywords": ["marketing agency", "digital marketing", "seo agency", "advertising agency"]},
-        {"name": "generic_consulting", "keywords": ["management consulting", "business consulting", "strategy consulting"]},
-        {"name": "pure_software", "keywords": ["saas platform", "software as a service", "mobile app development", "web development"]},
-        {"name": "pure_education", "keywords": ["training center", "online course", "tuition", "bootcamp"]}
+        {
+            "name": "recruitment",
+            "keywords": [
+                "recruitment",
+                "staffing",
+                "headhunter",
+                "job board",
+                "vacancy",
+                "careers"
+            ]
+        },
+        {
+            "name": "media",
+            "keywords": [
+                "news website",
+                "news portal",
+                "media company",
+                "magazine",
+                "press release"
+            ]
+        },
+        {
+            "name": "marketing_agency",
+            "keywords": [
+                "marketing agency",
+                "digital marketing",
+                "seo agency",
+                "advertising agency"
+            ]
+        },
+        {
+            "name": "generic_consulting",
+            "keywords": [
+                "management consulting",
+                "business consulting",
+                "strategy consulting"
+            ]
+        },
+        {
+            "name": "pure_software",
+            "keywords": [
+                "saas platform",
+                "software as a service",
+                "mobile app development",
+                "web development"
+            ]
+        },
+        {
+            "name": "pure_education",
+            "keywords": [
+                "training center",
+                "online course",
+                "tuition",
+                "bootcamp"
+            ]
+        }
     ],
-
     "product_mapping": {},
-
     "priority_rules": {
-        "A": {"min": 80, "max": 100},
-        "B": {"min": 65, "max": 79},
-        "C": {"min": 50, "max": 64},
-        "D": {"min": 30, "max": 49},
-        "EXCLUDE": {"min": 0, "max": 29}
+        "A": {
+            "min": 80,
+            "max": 100
+        },
+        "B": {
+            "min": 65,
+            "max": 79
+        },
+        "C": {
+            "min": 50,
+            "max": 59
+        },
+        "D": {
+            "min": 30,
+            "max": 39
+        }
     },
-
     "recommended_action_rules": {
         "A": "CONTACT",
         "B": "CONTACT",
@@ -207,17 +464,49 @@
         "D": "RESEARCH_MORE",
         "EXCLUDE": "EXCLUDE"
     },
-
     "positive_keywords": [
-        "distributor", "distributorship", "importer", "wholesaler", "wholesale",
-        "trading company", "dealer", "reseller", "stockist", "exclusive agent",
-        "procurement", "purchasing", "sourcing", "equipment", "machinery",
-        "solutions", "supplier", "oem", "odm", "import", "export",
-        "import export", "trading", "supply"
+        "glass fused to steel",
+        "glass fused to steel tank",
+        "glass lined steel tank",
+        "GFS tank",
+        "GLS tank",
+        "bolted tank",
+        "stainless steel storage tank",
+        "epoxy coated steel tank",
+        "potable water tank",
+        "fire water storage tank",
+        "industrial water storage tank",
+        "drinking water storage tank",
+        "wastewater storage tank",
+        "sewage treatment tank",
+        "anaerobic digester tank",
+        "digester tank",
+        "biogas storage tank",
+        "sludge storage tank",
+        "digestate storage tank",
+        "manure storage tank",
+        "leachate storage tank",
+        "industrial liquid storage tank",
+        "aluminum dome roof",
+        "geodesic dome roof",
+        "wastewater treatment",
+        "seawage water treatment",
+        "water treatment engineering",
+        "biogas",
+        "anaerobic reactor"
     ],
-
     "negative_keywords": [
-        "career", "job", "vacancy", "recruitment", "news", "blog", "school", "university",
-        "course", "tuition", "stock price", "dividend"
+        "career",
+        "job",
+        "vacancy",
+        "recruitment",
+        "news",
+        "blog",
+        "school",
+        "university",
+        "course",
+        "tuition",
+        "stock price",
+        "dividend"
     ]
 }

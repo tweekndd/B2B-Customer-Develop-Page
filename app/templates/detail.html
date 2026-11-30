@@ -385,11 +385,11 @@
                     <div class="row g-2 mb-3">
                         <div class="col-md-6">
                             <label class="form-label small">客户</label>
-                            <div class="form-control form-control-sm disabled bg-light">{{ customer.company_name or "" }}</div>
+                            <div class="form-control form-control-sm disabled bg-light" id="outreachCustomerName"></div>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label small">国家 / 官网</label>
-                            <div class="form-control form-control-sm disabled bg-light small">{{ customer.country or "" }}{% if customer.website %} · {{ customer.website }}{% endif %}</div>
+                            <div class="form-control form-control-sm disabled bg-light small" id="outreachCustomerMeta"></div>
                         </div>
                     </div>
 

@@ -180,6 +180,15 @@ def dict_auth_check(request: Request, db: Session = Depends(get_db)):
     return {"ok": True}
 
 
+# ── /picture/ 静态页鉴权（供 Nginx auth_request 使用） ──
+# 复用本站 Session，未登录返回 401，Nginx 据此 302 到 /login?next=...
+@app.get("/picture-auth", include_in_schema=False)
+def picture_auth_check(request: Request, db: Session = Depends(get_db)):
+    if get_user_from_session(request, db) is None:
+        raise HTTPException(status_code=401, detail="请先登录")
+    return {"ok": True}
+
+
 # ── 安全中间件：IP 限流 + 安全响应头 + 访问日志 ──
 # 定义在 SessionMiddleware 之前（其外层），故可读取 session 记录 user_id
 @app.middleware("http")

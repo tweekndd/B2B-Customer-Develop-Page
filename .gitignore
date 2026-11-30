@@ -90,3 +90,6 @@ backups/
 
 website/
 index.html/
+
+# 运行日志目录
+logs/
