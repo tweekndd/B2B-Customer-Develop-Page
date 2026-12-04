@@ -94,6 +94,13 @@ class Customer(Base):
     longitude = Column(Float, nullable=True, default=None, comment="经度")
     geocode_status = Column(String(20), default="pending", comment="地理编码状态: pending/done/failed")
 
+    # V7.0 新增：客户手工维护数据的最后变更时间（供跨设备同步「谁新听谁的」判定）
+    # default/onupdate 由 ORM 自动维护：任何跟进状态/备注/评级/邮箱草稿等字段被 ORM 更新时自动刷新。
+    # 存量库迁移后由 backfill 填充为 created_at，避免全为 NULL 无法比较。
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow,
+                        onupdate=datetime.datetime.utcnow,
+                        comment="手工维护数据最后变更时间（同步冲突判定用）")
+
     # V5.0 新增：邮箱关系（规范化到独立表）
     email_records = relationship("CustomerEmail", back_populates="customer", cascade="all, delete-orphan")
 

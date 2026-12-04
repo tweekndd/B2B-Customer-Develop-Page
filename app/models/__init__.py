@@ -37,6 +37,8 @@ from .inbox import (  # noqa: F401
     CustomerStatusHistory,
     CustomerTodo,
 )
+# V7.1（方案 B）：大文件异步导入任务进度
+from .sync_job import SyncImportJob  # noqa: F401
 
 
 def init_db():

@@ -12,6 +12,7 @@ router = APIRouter(prefix="/api")
 from app.api.customers import router as _customers  # noqa: E402
 from app.api.discovery import router as _discovery  # noqa: E402
 from app.api.sync import router as _sync            # noqa: E402
+from app.api.sync_import import router as _sync_import  # noqa: E402 V7.1 方案 B
 from app.api.config import router as _config        # noqa: E402
 from app.api.hunter import router as _hunter        # noqa: E402
 from app.api.tomba import router as _tomba          # noqa: E402
@@ -50,6 +51,7 @@ router.include_router(_inbox)
 router.include_router(_customers)
 router.include_router(_discovery)
 router.include_router(_sync)
+router.include_router(_sync_import)
 router.include_router(_config)
 router.include_router(_hunter)
 router.include_router(_tomba)

@@ -112,6 +112,8 @@ EXPECTED_TABLES = {
     "customer_status_history",
     "customer_todos",
     "automation_task_events",
+    # V7.1（方案 B）大文件异步导入进度
+    "sync_import_jobs",
 }
 
 
@@ -267,7 +269,7 @@ class TestSyncExportSlimming:
         resp = client.get("/api/sync/export")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["version"] == "2.9"
+        assert data["version"] == "3.0"
         assert data["mode"] == "standard"
         assert data["stats"]["truncated_cache"] is True
 
@@ -361,7 +363,7 @@ class TestStage3SnapshotSync:
 
         resp = client.get("/api/sync/export")
         data = resp.json()
-        assert data["version"] == "2.9"
+        assert data["version"] == "3.0"
         cust = data["data"]["customers"][0]
         assert "website_text" not in cust
         assert "ai_raw_json" not in cust

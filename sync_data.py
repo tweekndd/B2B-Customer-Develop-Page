@@ -156,10 +156,21 @@ def cmd_import(target_dir=None):
     imp = result.get("imported", {})
     print()
     ok(f"{result.get('message', '导入完成')}")
-    info(f"  新导入客户: {imp.get('customers', 0)} 个")
-    info(f"  跳过重复:   {imp.get('customers_skipped', 0)} 个")
-    info(f"  导入任务:   {imp.get('search_tasks', 0)} 个")
-    info(f"  导入缓存:   {imp.get('search_cache', 0)} + {imp.get('website_cache', 0)} + {imp.get('analysis_cache', 0)} 条")
+    info(f"  新导入客户:     {imp.get('customers', 0)} 个")
+    info(f"  跳过重复:       {imp.get('customers_skipped', 0)} 个")
+    info(f"  合并更新客户:   {imp.get('customers_merged', 0)} 个（按更新时间同步了状态/备注等）")
+    info(f"  导入任务:       {imp.get('search_tasks', 0)} 个")
+    info(f"  导入缓存:       {imp.get('search_cache', 0)} + {imp.get('website_cache', 0)} + {imp.get('analysis_cache', 0)} 条")
+    # V7.0 关联数据
+    extra = (
+        f"  社交主页: {imp.get('social_profiles', 0)} | "
+        f"状态历史: {imp.get('status_history', 0)} | "
+        f"跟进待办: {imp.get('todos', 0)} | "
+        f"发信记录: {imp.get('email_activities', 0)} | "
+        f"外联草稿: {imp.get('outreach_drafts', 0)} | "
+        f"退订名单: {imp.get('blacklist', 0)}"
+    )
+    info(extra)
     return True
 
 

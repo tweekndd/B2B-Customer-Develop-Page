@@ -253,8 +253,19 @@ def _finalize_sent(
 # handler 注册表
 # ═══════════════════════════════════════════════════════════════
 
+def handle_sync_import(db: Session, task: AutomationTask) -> Dict:
+    """V7.1（方案 B）：大文件异步导入。
+
+    实际逻辑在 sync_import_service（分阶段/分批 commit/协作式取消）。
+    此处延迟导入以避免循环依赖：service 依赖本模块的 RetryableTaskError/FatalTaskError。
+    """
+    from app.services import sync_import_service as sis
+    return sis.run_import_job(db, task)
+
+
 HANDLERS = {
     "send_email": handle_send_email,
+    "sync_import": handle_sync_import,
 }
 
 

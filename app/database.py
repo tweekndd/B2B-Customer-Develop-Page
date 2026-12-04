@@ -55,6 +55,8 @@ from app.models import (  # noqa: F401
     CustomerStatusHistory,
     CustomerTodo,
     AutomationTaskEvent,
+    # V7.1（方案 B）大文件异步导入
+    SyncImportJob,
     init_db,
 )
 

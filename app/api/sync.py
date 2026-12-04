@@ -79,13 +79,29 @@ def export_all_data(
                 "verification": r.verification,
                 "is_primary": bool(r.is_primary),
                 "notes": r.notes,
+                # V7.0：补齐联系人详情（手动在客户档案中添加的姓名/职位/电话/LinkedIn 等）
+                "first_name": r.first_name,
+                "last_name": r.last_name,
+                "position": r.position,
+                "department": r.department,
+                "phone": r.phone,
+                "linkedin": r.linkedin,
+                "score": r.score,
+                "created_by_user_id": r.created_by_user_id,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if getattr(r, "updated_at", None) else None,
             })
         entry = {
             "id": c.id,
             "company_name": c.company_name,
             "website": c.website,
             "country": c.country,
+            # V7.0：城市/经纬度（地图手工标注）
+            "city": c.city,
+            "latitude": c.latitude,
+            "longitude": c.longitude,
+            "geocode_status": c.geocode_status,
+            "updated_at": c.updated_at.isoformat() if getattr(c, "updated_at", None) else None,
             "discovery_source": c.discovery_source,
             "discovery_keyword": c.discovery_keyword,
             "first_found_at": c.first_found_at.isoformat() if c.first_found_at else None,
@@ -324,9 +340,171 @@ def export_all_data(
             "created_at": _safe_dt(s.created_at),
         })
 
+    # ── V7.0：用户手工维护的关联数据（全量导出，不受缓存限量影响）──
+    from app.database import (
+        CustomerSocialProfile, CustomerStatusHistory, CustomerTodo,
+        UnsubscribeBlacklist, CustomerEmailActivity, OutreachDraft,
+        MailMessage,
+    )
+
+    # 社交主页（LinkedIn 公司主页候选/确认）
+    social_profiles_data = []
+    for sp in db.query(CustomerSocialProfile).order_by(CustomerSocialProfile.id).all():
+        social_profiles_data.append({
+            "customer_id": sp.customer_id,
+            "platform": sp.platform,
+            "profile_type": sp.profile_type,
+            "profile_url": sp.profile_url,
+            "vanity_name": sp.vanity_name,
+            "external_id": sp.external_id,
+            "display_name": sp.display_name,
+            "website_url": sp.website_url,
+            "logo_url": sp.logo_url,
+            "location_json": sp.location_json,
+            "staff_count_range": sp.staff_count_range,
+            "source": sp.source,
+            "confidence": sp.confidence,
+            "is_verified": sp.is_verified,
+            "last_fetched_at": _safe_dt(sp.last_fetched_at),
+            "raw_json": sp.raw_json if full_mode else None,
+            "created_by_user_id": sp.created_by_user_id,
+            "created_at": _safe_dt(sp.created_at),
+            "updated_at": _safe_dt(getattr(sp, "updated_at", None)),
+        })
+
+    # 状态变更历史（人工/自动状态流转审计）
+    status_history_data = []
+    for h in db.query(CustomerStatusHistory).order_by(CustomerStatusHistory.id).all():
+        status_history_data.append({
+            "customer_id": h.customer_id,
+            "old_status": h.old_status,
+            "new_status": h.new_status,
+            "trigger": h.trigger,
+            "source_message_id": h.source_message_id,
+            "source_task_id": h.source_task_id,
+            "note": h.note,
+            "created_by_user_id": h.created_by_user_id,
+            "created_at": _safe_dt(h.created_at),
+        })
+
+    # 跟进待办（回复中心动作待办）
+    todos_data = []
+    for t in db.query(CustomerTodo).order_by(CustomerTodo.id).all():
+        todos_data.append({
+            "customer_id": t.customer_id,
+            "message_id": t.message_id,
+            "todo_type": t.todo_type,
+            "summary": t.summary,
+            "details_json": t.details_json,
+            "priority": t.priority,
+            "status": t.status,
+            "assignee_user_id": t.assignee_user_id,
+            "created_at": _safe_dt(t.created_at),
+            "updated_at": _safe_dt(t.updated_at),
+            "done_at": _safe_dt(t.done_at),
+        })
+
+    # 退订/禁止联系名单（全局，按 email/domain 去重）
+    blacklist_data = []
+    for b in db.query(UnsubscribeBlacklist).order_by(UnsubscribeBlacklist.id).all():
+        blacklist_data.append({
+            "email": b.email,
+            "domain": b.domain,
+            "reason": b.reason,
+            "source": b.source,
+            "source_message_id": b.source_message_id,
+            "note": b.note,
+            "created_by_user_id": b.created_by_user_id,
+            "created_at": _safe_dt(b.created_at),
+        })
+
+    # 发信记录（Gmail/Himalaya 检测到的已发邮件）
+    activities_data = []
+    for a in db.query(CustomerEmailActivity).order_by(CustomerEmailActivity.id).all():
+        activities_data.append({
+            "customer_id": a.customer_id,
+            "mail_account_id": a.mail_account_id,
+            "provider": a.provider,
+            "provider_message_id": a.provider_message_id,
+            "internet_message_id": a.internet_message_id,
+            "thread_id": a.thread_id,
+            "from_address": a.from_address,
+            "to_addresses_json": a.to_addresses_json,
+            "cc_addresses_json": a.cc_addresses_json,
+            "subject": a.subject,
+            "sent_at": _safe_dt(a.sent_at),
+            "matched_domain": a.matched_domain,
+            "match_type": a.match_type,
+            "snippet": a.snippet,
+            "raw_metadata_json": a.raw_metadata_json,
+            "is_ignored": a.is_ignored,
+            "created_at": _safe_dt(a.created_at),
+        })
+
+    # 外联草稿（人工审核/编辑过的开发信草稿，含 subject/body）
+    drafts_data = []
+    for d in db.query(OutreachDraft).order_by(OutreachDraft.id).all():
+        drafts_data.append({
+            "customer_id": d.customer_id,
+            "sender_account_id": d.sender_account_id,
+            "recipient_email": d.recipient_email,
+            "recipient_name": d.recipient_name,
+            "subject": d.subject,
+            "body_text": d.body_text,
+            "language": d.language,
+            "tone": d.tone,
+            "generation_run_id": d.generation_run_id,
+            "prompt_template_id": d.prompt_template_id,
+            "prompt_version_id": d.prompt_version_id,
+            "model": d.model,
+            "facts_used_json": d.facts_used_json,
+            "risk_flags_json": d.risk_flags_json,
+            "status": d.status,
+            "human_edited": d.human_edited,
+            "review_note": d.review_note,
+            "reviewed_by_user_id": d.reviewed_by_user_id,
+            "reviewed_at": _safe_dt(d.reviewed_at),
+            "approved_at": _safe_dt(d.approved_at),
+            "created_by_user_id": d.created_by_user_id,
+            "created_at": _safe_dt(d.created_at),
+            "updated_at": _safe_dt(d.updated_at),
+        })
+
+    # 回复邮件元数据（正文/原文外置对象存储，此处仅导出元数据与分类结果）
+    # standard 模式限量，full 全量
+    _mail_q = db.query(MailMessage).order_by(MailMessage.id.desc())
+    if not full_mode:
+        _mail_q = _mail_q.limit(CACHE_EXPORT_LIMIT)
+    mail_messages_data = []
+    for m in _mail_q.all():
+        mail_messages_data.append({
+            "provider": m.provider,
+            "provider_message_id": m.provider_message_id,
+            "thread_id": m.thread_id,
+            "mail_account_id": m.mail_account_id,
+            "customer_id": m.customer_id,
+            "direction": m.direction,
+            "from_address": m.from_address,
+            "to_addresses_json": m.to_addresses_json,
+            "subject": m.subject,
+            "sent_at": _safe_dt(m.sent_at),
+            "received_at": _safe_dt(m.received_at),
+            "snippet": m.snippet,
+            "classification": m.classification,
+            "classification_confidence": m.classification_confidence,
+            "classification_json": m.classification_json,
+            "matched_domain": m.matched_domain,
+            "is_handled": m.is_handled,
+            "is_ignored": m.is_ignored,
+            "created_at": _safe_dt(m.created_at),
+            # 正文外置对象键：full 模式导出对象键（导入端不重建对象内容，仅保留元数据关联）
+            "body_text_object_id": m.body_text_object_id,
+            "raw_mime_object_id": m.raw_mime_object_id,
+        })
+
     return {
         "exported_at": datetime.datetime.utcnow().isoformat(),
-        "version": "2.9",
+        "version": "3.0",
         "mode": mode,
         "stats": {
             "customers": len(customers_data),
@@ -337,6 +515,14 @@ def export_all_data(
             "website_snapshots": len(snapshots_data),
             "analysis_runs": len(analysis_runs_data),
             "score_snapshots": len(score_snapshots_data),
+            # V7.0 新增关联数据
+            "social_profiles": len(social_profiles_data),
+            "status_history": len(status_history_data),
+            "todos": len(todos_data),
+            "blacklist": len(blacklist_data),
+            "email_activities": len(activities_data),
+            "outreach_drafts": len(drafts_data),
+            "mail_messages": len(mail_messages_data),
             "truncated_cache": not full_mode,
         },
         "data": {
@@ -348,17 +534,108 @@ def export_all_data(
             "website_snapshots": snapshots_data,
             "analysis_runs": analysis_runs_data,
             "score_snapshots": score_snapshots_data,
+            # V7.0 新增关联数据
+            "social_profiles": social_profiles_data,
+            "status_history": status_history_data,
+            "todos": todos_data,
+            "blacklist": blacklist_data,
+            "email_activities": activities_data,
+            "outreach_drafts": drafts_data,
+            "mail_messages": mail_messages_data,
         },
     }
 
 
-def _merge_imported_emails(db: Session, customer: Customer, c_data: dict) -> int:
-    """把导出数据中的结构化邮箱记录合并到 CustomerEmail 表（V5.1）"""
+def _parse_dt(value):
+    """安全解析 ISO 时间字符串；无效返回 None。"""
+    if not value:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value
+    try:
+        return datetime.datetime.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+
+
+# 同步时「谁新听谁的」要比对的手工维护字段（这些是用户在客户档案里改的）
+_MANUAL_FIELDS = (
+    "status", "follow_up_date", "notes", "star_rating", "email_draft",
+    "last_email_sent_at", "buyer_intent_score", "is_price_inquiry",
+    "city", "latitude", "longitude", "geocode_status",
+)
+
+
+def _merge_existing_customer(db: Session, existing: Customer, c_data: dict) -> dict:
+    """V7.0：已存在客户的合并——按 updated_at「谁新听谁的」。
+
+    返回 {"overwrite": bool, "fields_updated": int}，overwrite 表示源端是否更新，
+    供邮箱详情合并时决定覆盖还是仅补空。
+
+    规则：
+    - 两边都有 updated_at：源 > 目标 → 源覆盖手工字段；否则保留目标。
+    - 源无 updated_at（旧版导出 JSON）/目标无 updated_at：视为源更新（导出即权威），
+      覆盖手工字段——修复旧版 JSON 导入后手工状态/备注丢失的问题。
+    - 仅覆盖"源端有值"的字段，避免用 None 抹掉目标的有效数据。
+    """
+    src_updated = _parse_dt(c_data.get("updated_at"))
+    dst_updated = getattr(existing, "updated_at", None)
+
+    if src_updated and dst_updated:
+        overwrite = src_updated > dst_updated
+    else:
+        # 任一侧缺少时间戳：以导出文件为准（用户主动导入 = 期望恢复手工数据）
+        overwrite = True
+
+    fields_updated = 0
+    if overwrite:
+        for field in _MANUAL_FIELDS:
+            src_val = c_data.get(field)
+            if src_val in (None, ""):
+                continue
+            # 日期/时间字段需从字符串还原
+            if field in ("follow_up_date", "last_email_sent_at") and isinstance(src_val, str):
+                parsed = _parse_dt(src_val)
+                if parsed is None:
+                    continue
+                src_val = parsed.date() if field == "follow_up_date" else parsed
+            if getattr(existing, field, None) != src_val:
+                setattr(existing, field, src_val)
+                fields_updated += 1
+        # 回写时间戳：让目标库 updated_at 与源对齐（否则 ORM 的 onupdate 会写成"现在"，
+        # 导致下次同步误判为本机更新而拒绝源端真正的修改）
+        if src_updated:
+            existing.updated_at = src_updated
+
+    return {"overwrite": overwrite, "fields_updated": fields_updated}
+
+
+def _merge_imported_emails(db: Session, customer: Customer, c_data: dict,
+                           overwrite: bool = False) -> int:
+    """把导出数据中的结构化邮箱记录合并到 CustomerEmail 表（V5.1，V7.0 扩展）
+
+    V7.0：
+    - 补齐联系人详情（姓名/职位/电话/LinkedIn/score 等）导入；
+    - overwrite=True 时（源端客户更新），用源值覆盖目标已有邮箱的详情字段；
+      overwrite=False 时仅补全空字段（保护目标端更新的数据）。
+    """
     merged = 0
     for e in c_data.get("customer_emails") or []:
         if not e or not e.get("email"):
             continue
         try:
+            contact = {
+                "first_name": e.get("first_name"),
+                "last_name": e.get("last_name"),
+                "position": e.get("position"),
+                "department": e.get("department"),
+                "phone": e.get("phone"),
+                "linkedin": e.get("linkedin"),
+                "score": e.get("score"),
+                "verification": e.get("verification"),
+            }
+            # 过滤掉全空 contact，避免 upsert 无意义更新
+            contact = {k: v for k, v in contact.items() if v not in (None, "")}
             record = upsert_customer_email(
                 db,
                 customer.id,
@@ -367,9 +644,21 @@ def _merge_imported_emails(db: Session, customer: Customer, c_data: dict) -> int
                 source_detail=e.get("source_detail"),
                 notes=e.get("notes"),
                 is_primary=bool(e.get("is_primary")),
+                contact=contact or None,
             )
-            if e.get("verification"):
-                record.verification = e["verification"]
+            # 覆盖模式：显式写入可覆盖字段（upsert 内部对 contact 仅补全空值，这里强制覆盖）
+            if overwrite:
+                for field in ("first_name", "last_name", "position", "department",
+                              "phone", "linkedin", "notes"):
+                    if e.get(field) not in (None, ""):
+                        setattr(record, field, e[field])
+                if e.get("score") is not None:
+                    record.score = int(e["score"])
+                if e.get("verification"):
+                    record.verification = e["verification"]
+                src_updated = _parse_dt(e.get("updated_at"))
+                if src_updated:
+                    record.updated_at = src_updated
             merged += 1
         except ValueError:
             continue
@@ -424,13 +713,18 @@ def import_sync_data(
     # ── 2. 导入 customers（自动去重） ──
     cust_count = 0
     skip_count = 0
-    customer_id_map = {}  # V5.3 阶段3：源 customer_id → 目标 customer_id（快照表导入用）
+    merged_count = 0          # V7.0：已存在客户中手工字段被更新的数量
+    customer_id_map = {}      # V5.3 阶段3：源 customer_id → 目标 customer_id（快照表导入用）
     for c_data in imported.get("customers", []):
         existing = find_existing_customer(db, c_data.get("website", ""), c_data.get("company_name", ""))
         if existing:
             skip_count += 1
-            # V5.1：已存在客户仍合并导入的结构化邮箱（修复邮箱变更无法同步）
-            _merge_imported_emails(db, existing, c_data)
+            # V7.0：按 updated_at「谁新听谁的」合并手工字段（状态/备注/评级/邮箱草稿等）
+            merge_info = _merge_existing_customer(db, existing, c_data)
+            # 邮箱始终合并；源端更新时用源值覆盖详情，否则仅补全空字段
+            _merge_imported_emails(db, existing, c_data, overwrite=merge_info["overwrite"])
+            if merge_info["fields_updated"] > 0:
+                merged_count += 1
             if c_data.get("id"):
                 customer_id_map[c_data["id"]] = existing.id
             continue
@@ -439,6 +733,11 @@ def import_sync_data(
             company_name=c_data.get("company_name", ""),
             website=c_data.get("website", ""),
             country=c_data.get("country", ""),
+            # V7.0：城市/经纬度/地理编码状态（地图手工标注）
+            city=c_data.get("city"),
+            latitude=c_data.get("latitude"),
+            longitude=c_data.get("longitude"),
+            geocode_status=c_data.get("geocode_status", "pending"),
             discovery_source=c_data.get("discovery_source"),
             discovery_keyword=c_data.get("discovery_keyword"),
             emails=c_data.get("emails"),
@@ -496,6 +795,15 @@ def import_sync_data(
             customer.analyzed_at = datetime.datetime.fromisoformat(c_data["analyzed_at"])
         if c_data.get("last_email_sent_at"):
             customer.last_email_sent_at = datetime.datetime.fromisoformat(c_data["last_email_sent_at"])
+        # V7.0：恢复源端 updated_at（避免 onupdate 写成导入时刻，保证后续同步判定正确）
+        src_updated = _parse_dt(c_data.get("updated_at"))
+        if src_updated:
+            customer.updated_at = src_updated
+        # 修复：follow_up_date 导出为 ISO 字符串，Date 列需 date 对象
+        if c_data.get("follow_up_date") and isinstance(c_data["follow_up_date"], str):
+            _fud = _parse_dt(c_data["follow_up_date"])
+            if _fud:
+                customer.follow_up_date = _fud.date()
 
         db.add(customer)
         db.flush()  # 获取 customer.id 供邮箱合并
@@ -715,6 +1023,262 @@ def import_sync_data(
             ))
             score_count += 1
 
+    # ── 7. V7.0：用户手工维护的关联数据 ──
+    from app.database import (
+        CustomerSocialProfile, CustomerStatusHistory, CustomerTodo,
+        UnsubscribeBlacklist, CustomerEmailActivity, OutreachDraft,
+        MailMessage,
+    )
+    social_count = history_count = todo_count = 0
+    blacklist_count = activity_count = draft_count = message_count = 0
+
+    # 7.1 社交主页：按 (customer_id, platform, profile_type, profile_url) 去重
+    existing_sp_keys = {
+        (r[0], r[1], r[2], r[3]) for r in db.query(
+            CustomerSocialProfile.customer_id, CustomerSocialProfile.platform,
+            CustomerSocialProfile.profile_type, CustomerSocialProfile.profile_url,
+        ).all()
+    }
+    seen_sp = set()
+    for sp in imported.get("social_profiles", []):
+        target_id = customer_id_map.get(sp.get("customer_id"))
+        url = sp.get("profile_url")
+        if not target_id or not url:
+            continue
+        key = (target_id, sp.get("platform") or "linkedin",
+               sp.get("profile_type") or "company", url)
+        if key in seen_sp or key in existing_sp_keys:
+            continue
+        seen_sp.add(key)
+        db.add(CustomerSocialProfile(
+            customer_id=target_id,
+            platform=sp.get("platform") or "linkedin",
+            profile_type=sp.get("profile_type") or "company",
+            profile_url=url,
+            vanity_name=sp.get("vanity_name"),
+            external_id=sp.get("external_id"),
+            display_name=sp.get("display_name"),
+            website_url=sp.get("website_url"),
+            logo_url=sp.get("logo_url"),
+            location_json=sp.get("location_json"),
+            staff_count_range=sp.get("staff_count_range"),
+            source=sp.get("source") or "sync",
+            confidence=sp.get("confidence") or 0.0,
+            is_verified=sp.get("is_verified") or 0,
+            last_fetched_at=_parse_dt(sp.get("last_fetched_at")),
+            raw_json=sp.get("raw_json"),
+            created_by_user_id=sp.get("created_by_user_id"),
+            created_at=_parse_dt(sp.get("created_at")) or datetime.datetime.utcnow(),
+        ))
+        social_count += 1
+
+    # 7.2 状态历史：按 (customer_id, old_status, new_status, trigger, created_at) 去重
+    existing_hist_keys = {
+        (r[0], r[1], r[2], r[3], r[4]) for r in db.query(
+            CustomerStatusHistory.customer_id, CustomerStatusHistory.old_status,
+            CustomerStatusHistory.new_status, CustomerStatusHistory.trigger,
+            CustomerStatusHistory.created_at,
+        ).all()
+    }
+    seen_hist = set()
+    for h in imported.get("status_history", []):
+        target_id = customer_id_map.get(h.get("customer_id"))
+        if not target_id:
+            continue
+        created = _parse_dt(h.get("created_at"))
+        key = (target_id, h.get("old_status"), h.get("new_status"),
+               h.get("trigger") or "manual", created)
+        if key in seen_hist or key in existing_hist_keys:
+            continue
+        seen_hist.add(key)
+        db.add(CustomerStatusHistory(
+            customer_id=target_id,
+            old_status=h.get("old_status"),
+            new_status=h.get("new_status"),
+            trigger=h.get("trigger") or "manual",
+            source_message_id=None,  # 跨库消息 id 无法映射
+            source_task_id=None,
+            note=h.get("note"),
+            created_by_user_id=h.get("created_by_user_id"),
+            created_at=created or datetime.datetime.utcnow(),
+        ))
+        history_count += 1
+
+    # 7.3 跟进待办：按 (customer_id, todo_type, summary, created_at) 去重
+    existing_todo_keys = {
+        (r[0], r[1], r[2], r[3]) for r in db.query(
+            CustomerTodo.customer_id, CustomerTodo.todo_type,
+            CustomerTodo.summary, CustomerTodo.created_at,
+        ).all()
+    }
+    seen_todo = set()
+    for t in imported.get("todos", []):
+        target_id = customer_id_map.get(t.get("customer_id"))
+        if not target_id:
+            continue
+        created = _parse_dt(t.get("created_at"))
+        key = (target_id, t.get("todo_type") or "respond", t.get("summary"), created)
+        if key in seen_todo or key in existing_todo_keys:
+            continue
+        seen_todo.add(key)
+        db.add(CustomerTodo(
+            customer_id=target_id,
+            message_id=None,  # 跨库 mail_messages id 无法映射
+            todo_type=t.get("todo_type") or "respond",
+            summary=t.get("summary"),
+            details_json=t.get("details_json"),
+            priority=t.get("priority") or 2,
+            status=t.get("status") or "open",
+            assignee_user_id=t.get("assignee_user_id"),
+            created_at=created or datetime.datetime.utcnow(),
+            updated_at=_parse_dt(t.get("updated_at")) or datetime.datetime.utcnow(),
+            done_at=_parse_dt(t.get("done_at")),
+        ))
+        todo_count += 1
+
+    # 7.4 退订黑名单：按 email / domain 去重（与发送前检查一致）
+    existing_bl_emails = {r[0] for r in db.query(UnsubscribeBlacklist.email).all() if r[0]}
+    existing_bl_domains = {r[0] for r in db.query(UnsubscribeBlacklist.domain).all() if r[0]}
+    for b in imported.get("blacklist", []):
+        email_addr = (b.get("email") or "").strip().lower() or None
+        domain = (b.get("domain") or "").strip().lower() or None
+        if not email_addr and not domain:
+            continue
+        if (email_addr and email_addr in existing_bl_emails) or (domain and domain in existing_bl_domains):
+            continue
+        if email_addr:
+            existing_bl_emails.add(email_addr)
+        if domain:
+            existing_bl_domains.add(domain)
+        db.add(UnsubscribeBlacklist(
+            email=email_addr,
+            domain=domain,
+            reason=b.get("reason") or "manual",
+            source=b.get("source"),
+            source_message_id=b.get("source_message_id"),
+            note=b.get("note"),
+            created_by_user_id=b.get("created_by_user_id"),
+            created_at=_parse_dt(b.get("created_at")) or datetime.datetime.utcnow(),
+        ))
+        blacklist_count += 1
+
+    # 7.5 发信记录：按 (mail_account_id, provider, provider_message_id, matched_domain) 去重
+    existing_act_keys = {
+        (r[0], r[1], r[2], r[3]) for r in db.query(
+            CustomerEmailActivity.mail_account_id, CustomerEmailActivity.provider,
+            CustomerEmailActivity.provider_message_id, CustomerEmailActivity.matched_domain,
+        ).all()
+    }
+    seen_act = set()
+    for a in imported.get("email_activities", []):
+        target_id = customer_id_map.get(a.get("customer_id"))
+        if not target_id:
+            continue
+        key = (a.get("mail_account_id"), a.get("provider") or "gmail",
+               a.get("provider_message_id"), a.get("matched_domain"))
+        if key in seen_act or key in existing_act_keys:
+            continue
+        seen_act.add(key)
+        db.add(CustomerEmailActivity(
+            customer_id=target_id,
+            mail_account_id=a.get("mail_account_id"),
+            provider=a.get("provider") or "gmail",
+            provider_message_id=a.get("provider_message_id") or "",
+            internet_message_id=a.get("internet_message_id"),
+            thread_id=a.get("thread_id"),
+            from_address=a.get("from_address"),
+            to_addresses_json=a.get("to_addresses_json"),
+            cc_addresses_json=a.get("cc_addresses_json"),
+            subject=a.get("subject"),
+            sent_at=_parse_dt(a.get("sent_at")),
+            matched_domain=a.get("matched_domain"),
+            match_type=a.get("match_type") or "exact_domain",
+            snippet=a.get("snippet"),
+            raw_metadata_json=a.get("raw_metadata_json"),
+            is_ignored=a.get("is_ignored") or 0,
+            created_at=_parse_dt(a.get("created_at")) or datetime.datetime.utcnow(),
+        ))
+        activity_count += 1
+
+    # 7.6 外联草稿：按 (customer_id, subject, created_at) 去重
+    existing_draft_keys = {
+        (r[0], r[1], r[2]) for r in db.query(
+            OutreachDraft.customer_id, OutreachDraft.subject, OutreachDraft.created_at,
+        ).all()
+    }
+    seen_draft = set()
+    for d in imported.get("outreach_drafts", []):
+        target_id = customer_id_map.get(d.get("customer_id"))
+        if not target_id:
+            continue
+        created = _parse_dt(d.get("created_at"))
+        key = (target_id, d.get("subject"), created)
+        if key in seen_draft or key in existing_draft_keys:
+            continue
+        seen_draft.add(key)
+        db.add(OutreachDraft(
+            customer_id=target_id,
+            sender_account_id=None,  # 跨库账户 id 无法映射
+            recipient_email=d.get("recipient_email"),
+            recipient_name=d.get("recipient_name"),
+            subject=d.get("subject") or "",
+            body_text=d.get("body_text") or "",
+            language=d.get("language") or "en",
+            tone=d.get("tone"),
+            generation_run_id=None,
+            prompt_template_id=None,
+            prompt_version_id=None,
+            model=d.get("model"),
+            facts_used_json=d.get("facts_used_json"),
+            risk_flags_json=d.get("risk_flags_json"),
+            status=d.get("status") or "draft",
+            human_edited=d.get("human_edited") or 0,
+            review_note=d.get("review_note"),
+            reviewed_by_user_id=d.get("reviewed_by_user_id"),
+            reviewed_at=_parse_dt(d.get("reviewed_at")),
+            approved_at=_parse_dt(d.get("approved_at")),
+            created_by_user_id=d.get("created_by_user_id"),
+            created_at=created or datetime.datetime.utcnow(),
+        ))
+        draft_count += 1
+
+    # 7.7 回复邮件元数据：按 (provider, mail_account_id, provider_message_id) 去重
+    existing_msg_keys = {
+        (r[0], r[1], r[2]) for r in db.query(
+            MailMessage.provider, MailMessage.mail_account_id, MailMessage.provider_message_id,
+        ).all()
+    }
+    seen_msg = set()
+    for m in imported.get("mail_messages", []):
+        key = (m.get("provider") or "imap", m.get("mail_account_id"), m.get("provider_message_id"))
+        if not key[2] or key in seen_msg or key in existing_msg_keys:
+            continue
+        seen_msg.add(key)
+        db.add(MailMessage(
+            provider=key[0],
+            provider_message_id=key[2],
+            thread_id=m.get("thread_id"),
+            mail_account_id=m.get("mail_account_id"),
+            customer_id=customer_id_map.get(m.get("customer_id")),
+            direction=m.get("direction") or "in",
+            from_address=m.get("from_address"),
+            to_addresses_json=m.get("to_addresses_json"),
+            subject=m.get("subject"),
+            sent_at=_parse_dt(m.get("sent_at")),
+            received_at=_parse_dt(m.get("received_at")),
+            snippet=m.get("snippet"),
+            classification=m.get("classification"),
+            classification_confidence=m.get("classification_confidence"),
+            classification_json=m.get("classification_json"),
+            matched_domain=m.get("matched_domain"),
+            is_handled=m.get("is_handled") or 0,
+            is_ignored=m.get("is_ignored") or 0,
+            created_at=_parse_dt(m.get("created_at")) or datetime.datetime.utcnow(),
+            body_text_object_id=m.get("body_text_object_id"),
+            raw_mime_object_id=m.get("raw_mime_object_id"),
+        ))
+        message_count += 1
+
     db.commit()
 
     return {
@@ -722,6 +1286,7 @@ def import_sync_data(
         "imported": {
             "customers": cust_count,
             "customers_skipped": skip_count,
+            "customers_merged": merged_count,
             "search_tasks": task_count,
             "search_cache": sc_count,
             "website_cache": wc_count,
@@ -729,6 +1294,14 @@ def import_sync_data(
             "website_snapshots": snap_count,
             "analysis_runs": run_count,
             "score_snapshots": score_count,
+            # V7.0 关联数据
+            "social_profiles": social_count,
+            "status_history": history_count,
+            "todos": todo_count,
+            "blacklist": blacklist_count,
+            "email_activities": activity_count,
+            "outreach_drafts": draft_count,
+            "mail_messages": message_count,
         },
     }
 

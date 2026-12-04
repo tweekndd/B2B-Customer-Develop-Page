@@ -267,3 +267,20 @@ def init_db():
     _migrate_add_column(engine, "customer_social_profiles", "raw_json", "TEXT")
     _migrate_add_column(engine, "customer_social_profiles", "created_by_user_id", "INTEGER")
     _migrate_add_column(engine, "customer_social_profiles", "updated_at", "DATETIME")
+
+    # V7.0 新增：Customer.updated_at（同步冲突判定「谁新听谁的」）
+    _migrate_add_column(engine, "customers", "updated_at", "DATETIME")
+    # 存量行 backfill：updated_at 为空时用 created_at / analyzed_at / last_email_sent_at 中最晚者，
+    # 保证旧库升级后每条记录都有可比较的时间戳（幂等：仅更新仍为 NULL 的行）
+    try:
+        with engine.connect() as conn:
+            conn.execute(sa.text(
+                "UPDATE customers SET updated_at = COALESCE("
+                "  (SELECT MAX(t) FROM (SELECT last_email_sent_at AS t UNION ALL "
+                "                       SELECT analyzed_at UNION ALL SELECT created_at)), "
+                "  created_at, CURRENT_TIMESTAMP) "
+                "WHERE updated_at IS NULL"
+            ))
+            conn.commit()
+    except Exception as e:
+        print(f"  数据库迁移跳过 customers.updated_at backfill: {e}")

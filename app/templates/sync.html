@@ -89,16 +89,43 @@
             </div>
             <div class="card-body p-4">
                 <p class="text-secondary mb-3" style="font-size: 0.9rem;">
-                    从导出的 JSON 文件恢复数据。系统会自动去重，
-                    已存在的客户不会重复创建。
+                    从导出的 JSON 文件恢复数据。大文件走后台任务分批导入，
+                    全程可查看进度、可取消、失败可重试；系统自动去重，不会重复创建客户。
                 </p>
-                <div class="d-flex align-items-center gap-2 mb-3">
+                <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
                     <input type="file" id="importFileInput" accept=".json" style="display: none;" onchange="doImport(this)">
                     <button class="btn btn-accent" id="btnImport" onclick="document.getElementById('importFileInput').click()">
                         <i class="bi bi-upload me-1"></i> 选择文件并导入
                     </button>
                     <span id="importInfo" style="font-size: 0.85rem; color: var(--text-secondary);"></span>
                 </div>
+
+                <!-- V7.1 异步导入进度区 -->
+                <div id="importProgressPanel" style="display: none;">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <span id="importPhaseLabel" style="font-size: 0.85rem;">准备中…</span>
+                        <span id="importPct" style="font-size: 0.85rem; font-weight: 500;">0%</span>
+                    </div>
+                    <div class="progress mb-2" style="height: 8px;">
+                        <div id="importProgressBar" class="progress-bar progress-bar-striped progress-bar-animated"
+                             role="progressbar" style="width: 0%;" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
+                    </div>
+                    <div id="importUploadRow" class="d-flex align-items-center gap-2 mb-2" style="display: none;">
+                        <div class="progress flex-grow-1" style="height: 5px;">
+                            <div id="uploadProgressBar" class="progress-bar bg-info" style="width: 0%;"></div>
+                        </div>
+                        <small id="uploadPct" class="text-secondary" style="white-space: nowrap;">上传 0%</small>
+                    </div>
+                    <div class="d-flex gap-2 mb-2">
+                        <button class="btn btn-sm btn-outline-danger" id="btnCancelImport" onclick="cancelImport()" style="display: none;">
+                            <i class="bi bi-x-circle me-1"></i> 取消导入
+                        </button>
+                        <button class="btn btn-sm btn-outline-primary" id="btnRetryImport" onclick="retryImport()" style="display: none;">
+                            <i class="bi bi-arrow-clockwise me-1"></i> 重试导入
+                        </button>
+                    </div>
+                </div>
+
                 <div id="importResult" class="results-box" style="display: none;"></div>
             </div>
         </div>
