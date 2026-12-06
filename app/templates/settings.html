@@ -299,6 +299,14 @@
             </div>
         </div>
 
+        <div class="card border-0 mb-4">
+            <div class="card-header"><i class="bi bi-geo-alt"></i> 地理分布服务</div>
+            <div class="card-body">
+                <p class="small text-muted">使用 Mapbox v6 永久地理编码及 Mapbox 底图。请在 <a href="https://console.mapbox.com/" target="_blank" rel="noopener">Mapbox 控制台</a> 创建 Token 并开通账单权限。永久编码和地图瓦片分别计费。</p>
+                <div id="mapServiceRows"></div>
+                <button class="btn btn-outline-info btn-sm" onclick="testMapbox(this)">测试已保存的配置（产生 API 请求）</button>
+            </div>
+        </div>
         <!-- ═══════════ 说明 ═══════════ -->
         <div class="card border-0 mb-4" data-animate data-delay="250">
             <div class="card-header"><i class="bi bi-question-circle"></i> 说明</div>

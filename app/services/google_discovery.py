@@ -107,6 +107,7 @@ async def search_google(
     max_results: int = 50,
     user_id: Optional[int] = None,
     db=None,
+    search_config: Optional[dict] = None,
 ) -> List[Dict]:
     """
     统一搜索入口。
@@ -118,7 +119,9 @@ async def search_google(
     """
     from app.services.user_config import resolve_search_config
 
-    if user_id is not None:
+    if search_config is not None:
+        sc = search_config
+    elif user_id is not None:
         sc = resolve_search_config(db, user_id, _current_engine)
     else:
         sc = resolve_search_config(None, None, _current_engine)
@@ -147,6 +150,12 @@ async def search_google(
         return []
 
 
+def get_search_config(db, user_id: Optional[int]) -> dict:
+    from app.services.user_config import resolve_search_config
+
+    return resolve_search_config(db, user_id, _current_engine)
+
+
 # ═══════════════════════════════════════════
 # SerpAPI 实现
 # ═══════════════════════════════════════════
@@ -170,7 +179,7 @@ async def _search_via_serpapi(
     all_websites = set()
     results_list = []
 
-    max_pages = min((max_results + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE, 5)
+    max_pages = min((max_results + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE, 20)
 
     lang_info = get_language_info(country) if country else None
 
@@ -212,7 +221,7 @@ async def _search_via_serpapi(
         if page < max_pages - 1:
             await asyncio.sleep(SEARCH_INTERVAL)
 
-    return results_list
+    return results_list[:max_results]
 
 
 async def _fetch_serpapi(

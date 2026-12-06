@@ -20,6 +20,7 @@ from app.services.keyword_expander import expand_keywords
 from app.services.deduplication import find_existing_customer
 from app.services.customer_search import apply_customer_search
 from app.services.google_discovery import set_search_engine, get_search_engine_info
+from app.services.url_normalizer import normalize_url
 from app.auth import consume_search_quota, get_search_depth_limit, require_user, User
 
 router = APIRouter(tags=["discovery"])
@@ -98,7 +99,7 @@ def api_set_search_engine(
 async def create_search_task(
     country: str = Query(..., description="搜索国家"),
     keyword: str = Query(..., description="搜索关键词"),
-    depth: int = Query(50, description="搜索深度"),
+    depth: int = Query(50, ge=1, le=200, description="单个查询的候选结果预算（受搜索引擎限制）"),
     db: Session = Depends(get_db),
     user: User = Depends(consume_search_quota),
 ):
@@ -185,14 +186,13 @@ def pause_task(task_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/discovery/tasks/{task_id}/resume")
-def resume_task(task_id: int, db: Session = Depends(get_db)):
+async def resume_task(task_id: int):
     """恢复暂停的搜索任务（断点续跑）"""
     success = resume_paused_task(task_id)
     if not success:
         raise HTTPException(status_code=400, detail="任务不存在或无法恢复")
     # 重新启动
-    loop = asyncio.get_event_loop()
-    loop.create_task(_run_task_wrapper(task_id))
+    asyncio.create_task(_run_task_wrapper(task_id))
     return {"message": "任务已恢复", "task_id": task_id}
 
 
@@ -449,38 +449,37 @@ def save_similar_companies(
     """
     批量保存相似客户结果到客户列表
     接收 [{company_name, website, country, similarity_score}, ...]
-    自动去重（域名 + 标准化公司名），已存在的跳过
+    按域名去重；搜索标题不作为客户名称
     """
-    from app.services.deduplication import find_existing_customer
-
     imported = 0
     skipped = 0
     errors = []
+    seen_domains = set()
 
     for c in companies:
-        name = (c.get("name") or c.get("company_name", "")).strip()
-        website = (c.get("website") or "").strip()
+        domain = normalize_url(c.get("website") or "")
         country = (c.get("country") or "").strip()
 
-        if not name and not website:
+        if not domain or domain in seen_domains:
             skipped += 1
             continue
 
         # 去重检查
-        existing = find_existing_customer(db, website, name)
+        existing = find_existing_customer(db, domain, "")
         if existing:
             skipped += 1
             continue
 
         customer = Customer(
-            company_name=name or website,
-            website=website or "",
+            company_name=domain[:255],
+            website=domain,
             country=country or "",
             discovery_source="Similar",
             discovery_keyword="",
             created_at=datetime.datetime.utcnow(),
         )
         db.add(customer)
+        seen_domains.add(domain)
         imported += 1
 
     db.commit()

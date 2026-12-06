@@ -18,7 +18,7 @@ from app.services.excel_importer import parse_excel, import_customers
 from app.services.website_scraper import scrape_website
 from app.services.email_extractor import extract_emails_from_text
 from app.services.keyword_analyzer import analyze_keywords
-from app.services.glm_analyzer import analyze_company, generate_summary, get_buyer_intent_score, get_price_inquiry
+from app.services.glm_analyzer import analyze_company, generate_summary, verified_company_name
 from app.services.scoring_engine import calculate_scores
 from app.services.lead_persistence import (
     apply_ai_lead_fields,
@@ -67,6 +67,13 @@ def _parse_json_list(raw) -> list:
         return value if isinstance(value, list) else []
     except (json.JSONDecodeError, TypeError):
         return []
+
+
+def _refresh_discovered_company_name(customer: Customer, website_text: str, ai_result: dict) -> None:
+    if customer.discovery_source in {"Google", "Similar"}:
+        name = verified_company_name(ai_result, website_text)
+        if name:
+            customer.company_name = name
 
 
 # ═══════════════════════════════════════════
@@ -434,6 +441,7 @@ async def analyze_single(
             ai_result = await analyze_company(website_text, user_id=user.id)
             if ai_result:
                 customer.ai_status = "success"
+                _refresh_discovered_company_name(customer, website_text, ai_result)
                 # V5.3 阶段3：主表不再保存大字段 ai_raw_json（由 analysis_runs.raw_json 承接）
                 # V6.0：统一写入 Robotics Lead Qualification 字段
                 ai_city = apply_ai_lead_fields(customer, ai_result)
@@ -491,7 +499,7 @@ async def analyze_all(
         if customer.id in _analyzing_set:
             continue
         try:
-            await analyze_single(customer.id, db)
+            await analyze_single(customer.id, db, user)
             analyzed_count += 1
         except Exception as e:
             print(f"分析 {customer.company_name} 失败: {str(e)}")
@@ -876,6 +884,7 @@ async def reanalyze_customer(
         ai_result = await analyze_company(website_text, user_id=user.id)
         if ai_result:
             customer.ai_status = "success"
+            _refresh_discovered_company_name(customer, website_text, ai_result)
             # V5.3 阶段3 / V6.0：统一写入 Robotics Lead Qualification 字段
             ai_city = apply_ai_lead_fields(customer, ai_result)
             if ai_city and not customer.city:

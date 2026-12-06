@@ -374,6 +374,7 @@ cp .env.example .env
 | `HIMALAYA_BIN` | 自动探测 | himalaya 可执行文件路径（Docker 镜像已内置，本机 brew install himalaya 后自动发现） |
 | `READER_BASE_URL` | `https://r.jina.ai` | Jina AI Reader API 地址 |
 | `FIRECRAWL_API_KEY` | — | （可选旧版兜底） |
+| `MAPBOX_ACCESS_TOKEN` | — | 地理分布：Mapbox 永久地理编码及底图的服务器默认 Token，可在 AI 设置中按用户覆盖 |
 | `EMAIL_DISCOVERY_MIN_RESULTS` | `2` | 瀑布流结果低于此值触发下一级 |
 | `SCRAPE_VERIFY_SSL` | `false` | 爬虫是否验证 SSL 证书 |
 
@@ -865,7 +866,7 @@ AI-Trade-Customer-Analyzer/
 | **邮箱发现** | Hunter.io + Tomba.io + Prospeo.io + 官网抓取（四级瀑布） |
 | **邮件外联（Phase1）** | Himalaya CLI (v2.x) 收发 · SMTP/IMAP 凭据 Fernet 加密 · Prompt 模板/版本/变量白名单 · 草稿审批状态机 · 幂等/每日上限/退订名单 · 独立 Worker（`app/workers/`） |
 | **爬虫** | httpx + BeautifulSoup（异步并发）· Jina AI Reader 免费降级 |
-| **地图** | Leaflet.js + MarkerCluster + Nominatim |
+| **地图** | Leaflet.js + MarkerCluster + Mapbox Geocoding v6 / Static Tiles API |
 | **部署** | Docker · Docker Compose · Nginx · Let's Encrypt |
 | **测试** | pytest（513 测试用例：纯逻辑单元 + API 集成） |
 | **缓存** | 本地 SQLite 多级缓存（搜索 / 官网 / AI 分析 / 邮箱 / 地理编码） |

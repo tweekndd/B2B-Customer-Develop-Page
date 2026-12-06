@@ -1,6 +1,5 @@
 /* ============================================
-   AI Trade Customer Analyzer V4.6 - 地理分布地图页
-   修复: !lat 排除赤道、主题切换瓦片不变、标记叠加 jitter
+   客户地理分布：Leaflet + Mapbox 底图
    ============================================ */
 (function() {
 'use strict';
@@ -25,24 +24,29 @@ let resizeObserver = null;
 // ── 获取瓦片 URL（根据主题） ──
 function getTileUrl() {
     const theme = document.documentElement.getAttribute('data-theme') || 'light';
-    if (theme === 'dark') {
-        return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-    }
-    return 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
+    return '/api/customers/map/tiles/' + (theme === 'dark' ? 'dark' : 'light') + '/{z}/{x}/{y}.png';
 }
 
 function getTileAttribution() {
-    return '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>';
+    return '&copy; <a href="https://www.mapbox.com/about/maps/">Mapbox</a> '
+        + '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> '
+        + '<a href="https://apps.mapbox.com/feedback/" target="_blank" rel="noopener">Improve this map</a>';
 }
 
 // ── 替换瓦片层（主题切换时调用） ──
 function replaceTileLayer() {
-    if (!tileLayer || !map) return;
-    map.removeLayer(tileLayer);
+    if (!map) return;
+    if (tileLayer) map.removeLayer(tileLayer);
     tileLayer = L.tileLayer(getTileUrl(), {
         attribution: getTileAttribution(),
+        tileSize: 512,
+        zoomOffset: -1,
         maxZoom: 19,
         minZoom: 2,
+    }).on('tileerror', () => {
+        document.getElementById('mapNotice').hidden = false;
+    }).on('tileload', () => {
+        document.getElementById('mapNotice').hidden = true;
     }).addTo(map);
 }
 
@@ -67,11 +71,15 @@ function initMap() {
         attributionControl: true,
     });
 
-    tileLayer = L.tileLayer(getTileUrl(), {
-        attribution: getTileAttribution(),
-        maxZoom: 19,
-        minZoom: 2,
-    }).addTo(map);
+    replaceTileLayer();
+    const logo = L.control({ position: 'bottomleft' });
+    logo.onAdd = () => {
+        const link = L.DomUtil.create('a', 'mapboxgl-ctrl-logo');
+        link.href = 'https://www.mapbox.com/';
+        link.setAttribute('aria-label', 'Mapbox');
+        return link;
+    };
+    logo.addTo(map);
 
     markerCluster = L.markerClusterGroup({
         chunkedLoading: true,
@@ -79,7 +87,6 @@ function initMap() {
         showCoverageOnHover: true,
         zoomToBoundsOnClick: true,
         maxClusterRadius: 80,
-        disableClusteringAtZoom: 15,
     });
 
     map.addLayer(markerCluster);
@@ -90,15 +97,6 @@ function initMap() {
         if (map) map.invalidateSize();
     });
     resizeObserver.observe(document.getElementById('mapContainer'));
-}
-
-// ── 前端标记抖动：相同坐标分散开 ──
-function _addJitter(lat, lng, jitterDeg) {
-    jitterDeg = jitterDeg || 0.3;
-    return [
-        lat + (Math.random() - 0.5) * jitterDeg,
-        lng + (Math.random() - 0.5) * jitterDeg,
-    ];
 }
 
 // ── 更新统计卡片 ──
@@ -129,11 +127,19 @@ async function loadMapData() {
 
     try {
         const data = await _fetchWithTimeout(url, { signal: currentAbortController.signal });
-        const customers = Array.isArray(data) ? data : (data.customers || []);
-        updateMap(customers);
-        updateCountryFilter(customers);
         updateStats(data.stats);
-        document.getElementById('mapStatus').textContent = '';
+        updateCountryFilter(data.countries || []);
+        if (!data.mapbox_configured) {
+            document.getElementById('mapStatus').textContent = '请先在 AI 设置中配置 Mapbox Token';
+            document.getElementById('btnGeocode').disabled = true;
+            return;
+        }
+        if (!window.L || !L.markerClusterGroup) {
+            document.getElementById('mapStatus').textContent = '地图组件未能加载，请检查网络后刷新';
+            return;
+        }
+        if (!map) initMap();
+        updateMap(data.customers || []);
     } catch (err) {
         if (err.name === 'AbortError') return; // 被新请求取消，忽略
         console.error('加载地图数据失败:', err);
@@ -156,7 +162,6 @@ function updateMap(customers) {
     hideEmptyOverlay();
 
     let markerCount = 0;
-    let hasJitter = false;
 
     customers.forEach(function(c) {
         const lat = parseFloat(c.latitude);
@@ -166,16 +171,6 @@ function updateMap(customers) {
         if (isNaN(lat) || isNaN(lng)) return;
 
         const hasCity = c.city && c.city.trim();
-        var markerLat = lat;
-        var markerLng = lng;
-
-        // 无城市数据时前端补 jitter（与后端双重保障）
-        if (!hasCity) {
-            var jittered = _addJitter(lat, lng, 0.3);
-            markerLat = jittered[0];
-            markerLng = jittered[1];
-            hasJitter = true;
-        }
 
         const score = c.total_score != null ? c.total_score : '-';
         const status = c.status || '未知';
@@ -186,7 +181,7 @@ function updateMap(customers) {
         if (hasCity) {
             locationText = _esc(c.country || '未知') + ' / ' + _esc(c.city);
         } else {
-            locationText = _esc(c.country || '未知');
+            locationText = _esc(c.country || '未知') + '（国家级参考位置）';
         }
 
         const popupContent = '<strong>' + _esc(c.name) + '</strong><br>'
@@ -195,14 +190,13 @@ function updateMap(customers) {
             + '<i class="bi bi-check-circle-fill"></i> 状态：' + _esc(status) + '<br>'
             + '<a href="/customer/' + c.id + '" target="_blank" class="btn btn-sm btn-outline-primary mt-2" style="text-decoration:none"><i class="bi bi-box-arrow-up-right me-1"></i>查看详情</a>';
 
-        const marker = L.marker([markerLat, markerLng]);
+        const marker = L.marker([lat, lng]);
         marker.bindPopup(popupContent);
         markerCluster.addLayer(marker);
         markerCount++;
     });
 
     var statusMsg = '显示 ' + markerCount + ' / ' + customers.length + ' 个客户';
-    if (hasJitter) statusMsg += '（部分标记已自动分散）';
     document.getElementById('mapStatus').textContent = statusMsg;
 
     // 如果有标记，自适应视图
@@ -236,16 +230,9 @@ function hideEmptyOverlay() {
 }
 
 // ── 更新国家筛选下拉框 ──
-function updateCountryFilter(customers) {
+function updateCountryFilter(countries) {
     const select = document.getElementById('countryFilter');
-    if (!customers || customers.length === 0) return;
-
     const currentValue = select.value;
-    const countrySet = {};
-    customers.forEach(function(c) {
-        if (c.country) countrySet[c.country] = true;
-    });
-    const countries = Object.keys(countrySet).sort();
 
     let html = '<option value="">全部国家</option>';
     countries.forEach(function(c) {
@@ -273,11 +260,13 @@ async function runGeocode() {
             const statusRes = await _fetchWithTimeout('/api/customers/geocode/status/' + taskId);
 
             if (statusRes.status === 'completed') {
-                showToast('批量地理编码完成', 'success');
+                const { succeeded, failed, skipped } = statusRes.stats;
+                showToast(`编码完成：成功 ${succeeded}，未匹配 ${failed}，跳过 ${skipped}`, failed ? 'warning' : 'success');
                 loadMapData();
                 break;
             } else if (statusRes.status === 'failed') {
                 showToast('地理编码失败: ' + (statusRes.error || '未知错误'), 'danger');
+                loadMapData();
                 break;
             }
             // 'pending' 或 'running' 继续轮询
@@ -318,7 +307,6 @@ function destroyMap() {
 
 // ── 初始化 ──
 document.addEventListener('DOMContentLoaded', function() {
-    initMap();
     loadMapData();
 });
 

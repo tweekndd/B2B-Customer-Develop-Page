@@ -11,6 +11,8 @@
 {% block extra_head %}
 {{ super() }}
 <!-- Leaflet CSS -->
+<!-- Mapbox attribution logo styles; the map itself is rendered by Leaflet. -->
+<link rel="stylesheet" href="https://api.mapbox.com/mapbox-gl-js/v3.12.0/mapbox-gl.css" integrity="sha384-Sdx78Z6nqVgiCnAlgCe5s/P74CeyLMH/hI61WTXUO7kbN/HJ81e3MAkMTz1jxsm+" crossorigin="anonymous" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha512-Zcn6bjR/8RZbLEpLIeOwNtzREBAJnUKESxces60Mpoj+2okopSAcSUIUOseddDm0cxnGQzxIR7vJgsLZbdLE3w==" crossorigin="anonymous" />
 <!-- MarkerCluster CSS -->
 <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" integrity="sha512-mQ77VzAakzdpWdgfL/lM1ksNy89uFgibRQANsNneSTMD/bj0Y/8+94XMwYhnbzx8eki2hrbPpDm0vD0CiT2lcg==" crossorigin="anonymous" />
@@ -148,6 +150,7 @@
 </div>
 
 <!-- 地图容器 -->
+<div id="mapNotice" class="alert alert-warning py-2" hidden>Mapbox 底图加载失败，请到 <a href="/settings">AI 设置</a> 测试已保存的配置。</div>
 <div id="mapContainer" style="height: calc(100vh - 280px); border-radius: 12px; overflow: hidden; border: 1px solid var(--border-color);" class="fade-in"></div>
 {% endblock %}
 

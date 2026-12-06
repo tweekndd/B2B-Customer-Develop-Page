@@ -5,7 +5,7 @@ V2.1 更新：补充西语国家域名后缀和常见非企业站点，降低无
 """
 import re
 from typing import List, Dict
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 
 # 需要过滤的完整域名黑名单（精确匹配域名主体）
@@ -72,7 +72,7 @@ def _extract_domain(url: str) -> str:
         url = "https://" + url
     try:
         parsed = urlparse(url)
-        domain = parsed.netloc.lower()
+        domain = (parsed.hostname or "").lower().rstrip(".")
         if domain.startswith("www."):
             domain = domain[4:]
         return domain
@@ -90,7 +90,7 @@ def is_blacklisted(url: str) -> bool:
         return True
 
     # ─── 1. 精确匹配完整域名 ───
-    if domain in BLACKLIST_DOMAINS_EXACT:
+    if any(domain == blocked or domain.endswith("." + blocked) for blocked in BLACKLIST_DOMAINS_EXACT):
         return True
 
     # ─── 2. 政府域名后缀过滤（兼容西语）.gob / .gob.ar / .gob.mx ───
@@ -181,6 +181,39 @@ def is_blacklisted(url: str) -> bool:
     return False
 
 
+_EDITORIAL_SECTIONS = {
+    "news", "newsroom", "press", "press-releases", "blog", "blogs", "jobs", "job",
+    "job-openings", "careers", "career", "vacancies", "recruitment", "noticias", "empleos",
+    "vacantes", "trabaja-con-nosotros", "actualites", "actualités", "recrutement", "presse",
+    "karriere", "stellenangebote", "aktuelles", "neuigkeiten", "vagas", "noticias-e-eventos",
+}
+_EDITORIAL_TITLE = re.compile(
+    r"^(?:job openings|job vacancies|careers?|we(?:'re| are) hiring|press releases?|latest news|"
+    r"noticias|ofertas de empleo|stellenangebote|karriere|actualités|recrutement)"
+    r"(?:\s*[:|–—-]|\s+(?:at|in|bei)\b|\s*$)", re.IGNORECASE,
+)
+
+
+def is_editorial_result(website: str, title: str = "") -> bool:
+    """Reject low-signal pages while allowing other hits from the same company."""
+    try:
+        parsed = urlparse(website if "://" in website else "https://" + website)
+        hostname = parsed.hostname
+    except ValueError:
+        return True
+    if parsed.scheme not in {"http", "https"} or not hostname:
+        return True
+    path = unquote(parsed.path).casefold()
+    sections = {part.removesuffix(".html").removesuffix(".php") for part in path.split("/")}
+    subdomain = hostname.removeprefix("www.").split(".")[0].casefold()
+    return bool(
+        sections & _EDITORIAL_SECTIONS
+        or subdomain in {"news", "newsroom", "jobs", "careers", "blog"}
+        or re.match(r"^/(?:[a-z]{2}/)?20\d{2}/\d{1,2}/", path)
+        or _EDITORIAL_TITLE.search((title or "").strip())
+    )
+
+
 def filter_search_results(results: List[Dict]) -> List[Dict]:
     """
     过滤搜索结果，只保留企业官网
@@ -190,7 +223,7 @@ def filter_search_results(results: List[Dict]) -> List[Dict]:
         website = result.get("website", "")
         if not website:
             continue
-        if is_blacklisted(website):
+        if is_blacklisted(website) or is_editorial_result(website, result.get("title", "")):
             continue
         filtered.append(result)
 

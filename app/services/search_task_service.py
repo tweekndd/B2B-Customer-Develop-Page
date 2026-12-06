@@ -10,6 +10,7 @@ import datetime
 import asyncio
 import logging
 import os
+import hashlib
 from typing import Optional, List, Dict
 from sqlalchemy.orm import Session
 
@@ -25,26 +26,12 @@ from app.services.cache_manager import (
     save_analysis_cache,
 )
 from app.services.retry_manager import retry_async
-from app.services.keyword_expander import expand_keywords
-from app.services.google_discovery import search_google
+from app.services.keyword_expander import build_buyer_queries, expand_keywords
+from app.services.google_discovery import get_search_config, search_google
 from app.services.website_scraper import scrape_website
 from app.services.email_extractor import extract_emails_from_text
 from app.services.keyword_analyzer import analyze_keywords
-from app.services.glm_analyzer import (
-    analyze_company,
-    generate_summary,
-    get_buyer_intent_score,
-    get_price_inquiry,
-    get_customer_type,
-    get_industry,
-    get_recommended_products,
-    get_likely_use_cases,
-    get_evidence,
-    get_negative_flags,
-    get_sales_angle,
-    get_recommended_action,
-    get_confidence,
-)
+from app.services.glm_analyzer import analyze_company, generate_summary, verified_company_name
 from app.services.scoring_engine import calculate_scores
 from app.services.lead_persistence import (
     apply_ai_lead_fields,
@@ -57,9 +44,15 @@ from app.services.intelligence_service import (
     save_analysis_run,
     save_score_snapshot,
 )
-from app.services.deduplication import find_existing_customer, normalize_company_name
 
 logger = logging.getLogger("search_task")
+
+
+def _record_discovery_keyword(customer: Customer, keyword: str) -> None:
+    existing = customer.discovery_keyword or ""
+    combined = f"{existing}, {keyword}" if existing else keyword
+    if keyword and keyword not in existing.split(", ") and len(combined) <= 200:
+        customer.discovery_keyword = combined
 
 
 def _get_llm_provider_name() -> str:
@@ -74,6 +67,7 @@ def _get_llm_provider_name() -> str:
 # ── 并发控制 ──
 # 每个关键词内同时处理的公司数量（避免 API 限流和内存暴涨）
 _CONCURRENCY_LIMIT = int(os.environ.get("SEARCH_CONCURRENCY_LIMIT", "5"))
+_LOW_YIELD_THRESHOLD = 30
 # ── 任务停止控制 ──
 # _task_stop_flags: 按 search_task.id 独立控制每个搜索任务的停止
 # _batch_stop_flag: 控制客户列表页的「停止分析」（批量 AI 分析）
@@ -143,6 +137,7 @@ async def run_search_task(task_id: int):
 
         # Round 3：读取任务所属用户，用于解析该用户自有 API Key
         user_id = task.user_id
+        country = task.country
 
         logger.info(f"开始执行搜索任务 {task_id}: {task.country} / {task.keyword}")
         _append_task_log(task, "info", f"搜索任务开始: {task.country} / {task.keyword}")
@@ -173,7 +168,18 @@ async def run_search_task(task_id: int):
         # 步骤2：从断点处继续
         start_index = task.current_keyword_index
 
-        for idx in range(start_index, len(expanded_keywords)):
+        search_config = get_search_config(db, user_id)
+        depth = max(1, min(task.search_depth or 50, 200))
+        seen_domains = set()
+        used_queries = {keyword.casefold() for keyword in expanded_keywords}
+        fallback_queries = [
+            query for query in build_buyer_queries(task.keyword, task.country)
+            if query.casefold() not in used_queries
+        ]
+
+        for idx, keyword in enumerate(expanded_keywords):
+            if idx < start_index:
+                continue
             # 检查停止标记（关键词级别）
             if should_stop(task_id):
                 logger.info(f"任务 {task_id} 被用户停止")
@@ -188,7 +194,6 @@ async def run_search_task(task_id: int):
                 task.status = "Running"
                 db.commit()
 
-            keyword = expanded_keywords[idx]
             logger.info(f"[{idx+1}/{len(expanded_keywords)}] 搜索关键词: {keyword}")
             _append_task_log(task, "info", f"[{idx+1}/{len(expanded_keywords)}] 搜索: {keyword}")
 
@@ -198,7 +203,12 @@ async def run_search_task(task_id: int):
             db.commit()
 
             # 步骤3：检查搜索缓存
-            cached_results = get_search_cache(db, keyword, task.country)
+            # Older entries lack engine/depth and may contain only a shallow search.
+            engine = search_config["engine"]
+            engine_url = search_config.get("searxng_url") if engine == "searxng" else None
+            cache_scope = json.dumps([engine, engine_url, user_id, depth, keyword])
+            cache_key = "discovery:v2:" + hashlib.sha256(cache_scope.encode()).hexdigest()
+            cached_results = get_search_cache(db, cache_key, country)
             if cached_results:
                 logger.info(f"使用搜索缓存: {keyword} ({len(cached_results)}条)")
                 search_results = cached_results
@@ -206,13 +216,15 @@ async def run_search_task(task_id: int):
                 db.commit()
             else:
                 # 步骤4：Google搜索
+                db.rollback()
                 search_results = await retry_async(
                     search_google,
                     keyword=keyword,
-                    country=task.country,
-                    max_results=task.search_depth or 50,
+                    country=country,
+                    max_results=depth,
                     user_id=user_id,
                     db=db,
+                    search_config=search_config,
                     max_retries=2,
                     retry_delay=3.0,
                     task_name=f"Google搜索[{keyword}]",
@@ -221,7 +233,7 @@ async def run_search_task(task_id: int):
                     search_results = []
 
                 # 保存到搜索缓存
-                save_search_cache(db, keyword, task.country, search_results)
+                save_search_cache(db, cache_key, country, search_results)
                 _append_task_log(task, "success", f"搜索完成: 「{keyword}」({len(search_results)}条)")
                 db.commit()
 
@@ -235,58 +247,43 @@ async def run_search_task(task_id: int):
                 _append_task_log(task, "info", f"搜索结果: {remaining}条有效")
             logger.info(f"过滤后剩余: {remaining}/{total}条")
 
-            task.found_websites = (task.found_websites or 0) + len(filtered_results)
+            candidates = set()
+            for result in filtered_results:
+                domain = normalize_url(result["website"])
+                if domain and domain not in seen_domains:
+                    candidates.add(domain)
+            task.found_websites = (task.found_websites or 0) + len(candidates)
+            _append_task_log(task, "info", f"去除重复官网: {remaining} 条 → {len(candidates)} 个候选域名")
 
             # 步骤6：并发遍历每个搜索结果
             semaphore = asyncio.Semaphore(_CONCURRENCY_LIMIT)
-            async def _process_result(result: dict, sem: asyncio.Semaphore):
+            async def _process_result(domain: str, sem: asyncio.Semaphore):
                 """并发处理单个搜索结果（去重 + 分析）"""
                 async with sem:
                     # 检查停止标记
                     if should_stop(task_id):
                         return None
 
-                    raw_url = result.get("website", "")
-                    if not raw_url:
-                        return None
-
-                    # 网址标准化
-                    domain = normalize_url(raw_url)
-
                     # 二次检查黑名单
                     if is_blacklisted(domain):
                         return None
 
-                    # 检查数据库是否已存在相同客户（域名 + 公司名双重去重）
-                    company_title = result.get("title", "") or result.get("name", "")
-
                     # 每个并发任务使用独立的 DB session
                     task_db = SessionLocal()
                     try:
-                        existing = find_existing_customer(task_db, domain, company_title)
-                        if existing:
-                            # 合并发现关键词
-                            old_kw = existing.discovery_keyword or ""
-                            if keyword and keyword not in old_kw:
-                                existing.discovery_keyword = f"{old_kw}, {keyword}" if old_kw else keyword
-                            now = datetime.datetime.utcnow()
-                            if existing.first_found_at is None or now < existing.first_found_at:
-                                existing.first_found_at = now
-                            task_db.commit()
-                            return {"type": "duplicate", "domain": domain}
-
                         # 自动进入V1分析流程（返回实际创建状态，避免内部去重仍被计为新增）
                         save_status = await _auto_analyze_and_save(
                             db=task_db,
                             domain=domain,
-                            country=task.country,
+                            country=country,
                             discovery_keyword=keyword,
-                            title=result.get("title", ""),
                             task_id=task_id,
                             user_id=user_id,
                         )
                         if save_status == "skipped":
                             return {"type": "duplicate", "domain": domain}
+                        if save_status == "paused":
+                            return None
                         return {"type": "new", "domain": domain}
                     except Exception as e:
                         logger.error(f"分析失败 {domain}: {str(e)[:100]}")
@@ -295,8 +292,9 @@ async def run_search_task(task_id: int):
                         task_db.close()
 
             # 并发执行所有结果处理
-            tasks = [_process_result(r, semaphore) for r in filtered_results]
+            tasks = [_process_result(domain, semaphore) for domain in candidates]
             results = await asyncio.gather(*tasks, return_exceptions=True)
+            seen_domains.update(r["domain"] for r in results if isinstance(r, dict) and r["type"] != "error")
 
             # 汇总统计
             new_count = sum(1 for r in results if isinstance(r, dict) and r.get("type") == "new")
@@ -305,7 +303,7 @@ async def run_search_task(task_id: int):
             exception_count = sum(1 for r in results if isinstance(r, Exception))
 
             task.new_companies = (task.new_companies or 0) + new_count
-            task.analyzed_companies = (task.analyzed_companies or 0) + len(filtered_results)
+            task.analyzed_companies = (task.analyzed_companies or 0) + sum(isinstance(r, dict) for r in results)
 
             if error_count > 0 or exception_count > 0:
                 _append_task_log(task, "warning",
@@ -313,6 +311,18 @@ async def run_search_task(task_id: int):
             else:
                 _append_task_log(task, "success",
                     f"关键词「{keyword}」完成: {new_count}新增, {dup_count}重复")
+            if should_stop(task_id):
+                task.status = "Paused"
+                db.commit()
+                return
+            task.current_keyword_index = idx + 1
+            finished_initial_queries = idx + 1 == len(expanded_keywords)
+            low_yield = (task.new_companies or 0) < _LOW_YIELD_THRESHOLD
+            if finished_initial_queries and low_yield and fallback_queries:
+                expanded_keywords.extend(fallback_queries)
+                task.expanded_keywords = json.dumps(expanded_keywords, ensure_ascii=False)
+                _append_task_log(task, "info", f"新增不足 {_LOW_YIELD_THRESHOLD} 家，补搜 {len(fallback_queries)} 个采购角色查询")
+                fallback_queries = []
             db.commit()
 
         # 任务完成
@@ -342,7 +352,6 @@ async def _auto_analyze_and_save(
     domain: str,
     country: str,
     discovery_keyword: str,
-    title: str,
     task_id: Optional[int] = None,
     user_id: Optional[int] = None,
 ) -> str:
@@ -358,70 +367,68 @@ async def _auto_analyze_and_save(
     website = f"https://{domain}"
     now = datetime.datetime.utcnow()
 
-    # ── 去重检查：已存在的客户不重复创建 ──
-    from app.services.deduplication import find_existing_customer
-
-    existing = find_existing_customer(db, domain, title)
+    # 搜索标题不是公司身份，不能拿它做模糊查重。
+    existing = db.query(Customer).filter_by(website=domain).first()
     if existing:
-        # 更新发现关键词（合并新的关键词）
-        old_kw = existing.discovery_keyword or ""
-        discovery_kw = discovery_keyword or ""
-        if old_kw and discovery_kw and discovery_kw not in old_kw:
-            existing.discovery_keyword = f"{old_kw}, {discovery_kw}"
-        elif not old_kw:
-            existing.discovery_keyword = discovery_kw
-        # 更新首次发现时间（取最早的）
-        if existing.first_found_at is None or now < existing.first_found_at:
+        _record_discovery_keyword(existing, discovery_keyword)
+        if existing.first_found_at is None:
             existing.first_found_at = now
         db.commit()
-        logger.info(f"跳过重复客户（已存在）: {domain} / {title[:40]}")
         return "skipped"
 
-    # 创建新客户记录（并发安全：捕获唯一约束冲突）
-    customer = Customer(
-        company_name=title[:255] if title else domain,
-        website=domain,
-        country=country,
-        city="",  # Google 搜索结果暂无城市信息，后续可通过 AI 分析补充
-        discovery_source="Google",
-        discovery_keyword=discovery_keyword,
-        first_found_at=now,
-        created_at=now,
-    )
-    db.add(customer)
-    try:
-        db.flush()  # 获取id
-    except Exception as e:
-        # 并发场景下可能触发唯一约束冲突（另一个任务已创建同域名客户）
-        db.rollback()
-        logger.info(f"并发去重: {domain} 已被其他任务创建，跳过")
-        return "skipped"
-
-    # 步骤1：官网抓取（检查缓存）
     cached_website = get_website_cache(db, domain)
+    db.rollback()  # 网络等待期间不占用数据库事务或连接。
     if cached_website:
         website_text = cached_website["content"]
-        customer.scrape_status = "success"
-        logger.info(f"使用官网缓存: {domain}")
     else:
         website_text = await retry_async(
-            scrape_website,
-            website,
-            max_retries=2,
-            task_name=f"官网抓取[{domain}]",
+            scrape_website, website, max_retries=2, task_name=f"官网抓取[{domain}]",
         )
         if website_text:
-            customer.scrape_status = "success"
             save_website_cache(db, domain, website_text)
-        else:
-            customer.scrape_status = "failed"
-            customer.fail_reason = "官网抓取失败（网站可能无法访问或反爬）"
-            db.commit()
-            logger.warning(f"官网抓取失败: {domain}")
-            # 没有官网内容就不继续了
-            customer.analyzed_at = datetime.datetime.utcnow()
-            db.commit()
-            return "created"
+
+    if should_stop(task_id):
+        return "paused"
+
+    ai_result = None
+    if website_text:
+        ai_result = get_analysis_cache(db, domain, website_text)
+        db.rollback()
+        # 旧缓存没有命名字段，用新提示词重新分析一次；模型不可用时仍保留旧评分资料。
+        if not ai_result or "company_name" not in ai_result:
+            fresh_result = await retry_async(
+                analyze_company, website_text, user_id=user_id,
+                max_retries=2, task_name=f"AI分析[{domain}]",
+            )
+            if fresh_result:
+                ai_result = fresh_result
+                save_analysis_cache(db, domain, website_text, ai_result)
+
+    if should_stop(task_id):
+        return "paused"
+
+    # 所有外部 await 已结束。短事务内复查域名、保存主档及分析历史。
+    existing = db.query(Customer).filter_by(website=domain).first()
+    if existing:
+        _record_discovery_keyword(existing, discovery_keyword)
+        db.commit()
+        return "skipped"
+
+    customer = Customer(
+        company_name=verified_company_name(ai_result, website_text) or domain[:255],
+        website=domain,
+        country=country,
+        city="",
+        discovery_source="Google",
+        discovery_keyword=discovery_keyword[:200],
+        first_found_at=now,
+        created_at=now,
+        scrape_status="success" if website_text else "failed",
+        ai_status=("success" if ai_result else "failed") if website_text else None,
+        fail_reason=(None if ai_result else "AI分析失败") if website_text else "官网抓取失败",
+    )
+    db.add(customer)
+    db.flush()
 
     if website_text:
         # V5.3 阶段3：主表不再保存大字段 website_text（由快照表承接）
@@ -431,13 +438,6 @@ async def _auto_analyze_and_save(
             db, customer.id, website_text, website=domain, scrape_status="success"
         )
         snapshot_id = snapshot.id if snapshot else None
-
-        # 检查停止标记 — 爬取完成后，AI分析前
-        if should_stop(task_id):
-            logger.info(f"停止信号已触发，跳过 {domain} 的AI分析")
-            customer.analyzed_at = datetime.datetime.utcnow()
-            db.commit()
-            return "created"
 
         # 步骤2：邮箱提取（V5.1：写入 CustomerEmail 表并同步 JSON 视图）
         emails = extract_emails_from_text(website_text)
@@ -449,40 +449,13 @@ async def _auto_analyze_and_save(
         customer.positive_keywords = json.dumps(pos_hits, ensure_ascii=False)
         customer.negative_keywords = json.dumps(neg_hits, ensure_ascii=False)
 
-        # 步骤4：DeepSeek AI分析（检查缓存）
-        cached_analysis = get_analysis_cache(db, domain, website_text)
-        if cached_analysis:
-            ai_result = cached_analysis
-            logger.info(f"使用AI分析缓存: {domain}")
-        else:
-            # 检查停止标记 — AI分析前（AI分析是最耗时步骤）
-            if should_stop(task_id):
-                logger.info(f"停止信号已触发，跳过 {domain} 的AI分析")
-                customer.analyzed_at = datetime.datetime.utcnow()
-                db.commit()
-                return "created"
-
-            ai_result = await retry_async(
-                analyze_company,
-                website_text,
-                user_id=user_id,
-                max_retries=2,
-                task_name=f"AI分析[{domain}]",
-            )
-            if ai_result:
-                customer.ai_status = "success"
-                save_analysis_cache(db, domain, website_text, ai_result)
-            else:
-                customer.ai_status = "failed"
-                customer.fail_reason = "AI分析失败（API可能超时）"
-
         if ai_result:
             # V5.3 阶段3：主表不再保存大字段 ai_raw_json（由 analysis_runs.raw_json 承接）
             # V6.0：统一写入 Robotics Lead Qualification 字段（含买家意向/价格询盘）
             ai_city = apply_ai_lead_fields(customer, ai_result)
             if ai_city and not customer.city:
                 customer.city = ai_city.strip()
-            customer_info = {"country": country, "company_name": title}
+            customer_info = {"country": country, "company_name": customer.company_name}
             customer.ai_summary = generate_summary(ai_result, customer_info)
 
         # 步骤5：评分（V6.0 7 维 Lead Scoring，优先采用 AI score_breakdown）
@@ -499,8 +472,7 @@ async def _auto_analyze_and_save(
         apply_score_fields(customer, scores)
 
         # V5.3 阶段2：保存 AI 分析运行记录（失败也记录；含最终 grade/action）
-        import hashlib as _hashlib
-        _content_hash = _hashlib.md5((website_text or "").encode("utf-8")).hexdigest()[:16]
+        _content_hash = hashlib.md5(website_text.encode("utf-8")).hexdigest()[:16]
         _run = save_analysis_run(
             db, customer.id, build_run_ai_result(ai_result, scores),
             website_snapshot_id=snapshot_id,

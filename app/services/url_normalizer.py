@@ -24,7 +24,7 @@ def normalize_url(raw_url: str) -> str:
     url = re.sub(r'^www\.', '', url)
 
     # 取域名部分（去掉路径/参数/锚点）
-    url = url.split('/')[0]
+    url = re.split(r"[/?#]", url, maxsplit=1)[0]
 
     # 去掉末尾可能的点号
     url = url.rstrip('.')

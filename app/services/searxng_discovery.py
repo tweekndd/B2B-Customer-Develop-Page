@@ -40,7 +40,7 @@ async def search_searxng(
     results_list = []
 
     # 计算需要翻多少页（SearXNG 每页固定 ~10 条）
-    max_pages = min((max_results + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE, 10)
+    max_pages = min((max_results + RESULTS_PER_PAGE - 1) // RESULTS_PER_PAGE, 20)
 
     # 如果有国家信息，尝试映射到 SearXNG 语言代码
     language = _country_to_lang(country) if country else ""
@@ -63,13 +63,13 @@ async def search_searxng(
 
         print(f"  SearXNG [{keyword[:25]}...] 第{page}页: {len(results)}条, 新增{new_count}条")
 
-        if new_count == 0:
+        if new_count == 0 or len(results_list) >= max_results:
             break
 
         if page < max_pages:
             await asyncio.sleep(SEARCH_INTERVAL)
 
-    return results_list
+    return results_list[:max_results]
 
 
 async def _fetch_via_searxng(

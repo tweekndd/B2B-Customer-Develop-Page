@@ -40,10 +40,8 @@ async def search_tavily(
     all_websites = set()
     results_list = []
 
-    # Tavily 的 search_depth 控制结果数量：basic=5, advanced=10+
-    # 免费版每次最多约 20 条，通过多次调用累计
-    calls_needed = (max_results + 19) // 20
-    calls_needed = min(calls_needed, 3)  # 最多调 3 次（约 60 条）
+    # basic/advanced 是查询策略，不是分页。继续覆盖需要换查询词。
+    calls_needed = 1 if max_results <= 20 else 2
 
     # 如果指定了国家，在关键词后拼接国家名以增强相关性
     search_query = f"{keyword} {country}" if country else keyword
@@ -72,7 +70,7 @@ async def search_tavily(
         if call_idx < calls_needed - 1:
             await asyncio.sleep(SEARCH_INTERVAL)
 
-    return results_list
+    return results_list[:max_results]
 
 
 async def _fetch_via_tavily(

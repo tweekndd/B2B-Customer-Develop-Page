@@ -108,6 +108,7 @@ _ABOUT_KEYWORDS = frozenset({
     "about", "about-us", "about_us", "about-company", "about_company",
     "company", "our-company", "our_company", "who-we-are", "whoweare",
     "our-team", "team",
+    "impressum", "legal notice", "aviso legal", "mentions légales",
     # 中文
     "关于", "关于我们", "公司",
 })
@@ -123,6 +124,7 @@ _SERVICES_KEYWORDS = frozenset({
 _ALL_DISCOVERY_KEYWORDS = frozenset(
     _CONTACT_KEYWORDS | _ABOUT_KEYWORDS | _SERVICES_KEYWORDS
 )
+_IDENTITY_PATHS = frozenset({"/impressum", "/legal-notice", "/aviso-legal", "/mentions-legales"})
 
 # ============================================================
 # 超时与并发控制
@@ -454,7 +456,9 @@ async def scrape_website(website_url: str) -> Optional[str]:
         get_targets: list[str] = []
 
         # 优先加入从首页发现的链接（更可能包含有价值内容）
-        for url in discovered_urls:
+        for url in sorted(discovered_urls, key=lambda url: (
+            not any(term in url for term in _IDENTITY_PATHS), url,
+        )):
             if len(get_targets) >= MAX_DISCOVERED_URLS:
                 break
             if url not in get_targets:

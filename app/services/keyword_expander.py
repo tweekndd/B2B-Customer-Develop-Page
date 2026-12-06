@@ -69,7 +69,7 @@ async def expand_keywords(
 2. 扩展10~20个相关关键词
 3. 每个关键词应涵盖不同角度（不同客户类型、不同应用场景）
 4. 确保关键词是{country}本地企业在Google搜索时会使用的自然词汇
-5. 优先组合「客户类型」与「产品/行业」的采购导向词，避免只产生资讯/媒体/招聘结果
+5. 按经销、进口、批发、项目集成、终端采购等角度组合产品与角色；覆盖不同地区或城市，避免只改写同义词，不要产生资讯/媒体/招聘泛词
 6. 返回JSON数组格式
 
 返回格式：
@@ -91,7 +91,7 @@ async def expand_keywords(
 1. 扩展10~20个相关关键词
 2. 每个关键词应是与原词相关的不同搜索词
 3. 包含不同角度（不同客户类型、不同应用场景）
-4. 优先组合「客户类型」与「产品/行业」的采购导向词，避免只产生资讯/媒体/招聘/电商零售等无关结果的泛词
+4. 按经销、进口、批发、项目集成、终端采购等角度组合产品与角色；覆盖不同地区或城市，避免只改写同义词，不要产生资讯/媒体/招聘泛词
 5. 返回JSON数组格式
 
 返回格式：
@@ -118,7 +118,7 @@ async def expand_keywords(
 
     keywords = _parse_keyword_list(result.content)
     if keywords:
-        return keywords
+        return [base_keyword, *(kw for kw in keywords if kw.casefold() != base_keyword.casefold())][:20]
 
     logger.warning("关键词扩展结果解析失败: %s", result.content[:200])
     return [base_keyword]
@@ -140,3 +140,18 @@ def _parse_keyword_list(content: str) -> Optional[List[str]]:
                 unique.append(kw.strip())
         return unique[:20]
     return None
+
+
+def build_buyer_queries(keyword: str, country: str) -> List[str]:
+    """补搜时使用不同采购角色，兼作模型不可用时的查询扩展。"""
+    keyword = keyword.strip()
+    if not keyword:
+        return []
+    language = (get_language_info(country) or {}).get("language") if country else None
+    roles = {
+        "German": ("Großhändler", "Importeur", "Vertriebspartner", "Systemintegrator", "Beschaffung"),
+        "Spanish": ("distribuidor", "importador", "mayorista", "integrador", "compras"),
+        "Portuguese": ("distribuidor", "importador", "atacadista", "integrador", "compras"),
+        "French": ("distributeur", "importateur", "grossiste", "intégrateur", "achats"),
+    }.get(language, ("distributor", "importer", "wholesaler", "system integrator", "procurement"))
+    return [f"{keyword} {role}" for role in roles if not keyword.casefold().endswith(role.casefold())]

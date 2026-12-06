@@ -141,7 +141,7 @@ _COUNTRY_LANG_MAP: Dict[str, Tuple[str, str, str, str]] = {
 }
 
 
-def get_language_info(country: str) -> Optional[Dict]:
+def get_language_info(country: str, *, exact: bool = False) -> Optional[Dict]:
     """
     根据国家名称获取语言信息
 
@@ -157,7 +157,7 @@ def get_language_info(country: str) -> Optional[Dict]:
     key = country.strip().lower()
     info = _COUNTRY_LANG_MAP.get(key)
 
-    if not info:
+    if not info and not exact and key:
         # 尝试部分匹配
         for country_key, lang_info in _COUNTRY_LANG_MAP.items():
             if country_key in key or key in country_key:

@@ -156,10 +156,8 @@ def get_analysis_cache(db: Session, website: str, content: str) -> Optional[Dict
             raw = json.loads(cached.raw_json)
             if isinstance(raw, dict):
                 result["raw_json"] = raw
-                # V4.6：把原始JSON中的新字段合并到结果，供调用方直接读取
-                for key in ("buyer_intent_score", "is_price_inquiry", "needs_identified", "product_match"):
-                    if key in raw:
-                        result[key] = raw[key]
+                result.update(raw)
+                result["raw_json"] = raw
         except (json.JSONDecodeError, TypeError):
             pass
 

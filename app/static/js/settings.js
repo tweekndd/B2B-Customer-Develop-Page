@@ -91,6 +91,11 @@ const SEARCH_SERVICES = [
         ],
     },
 ];
+const MAP_SERVICES = [{
+    service: 'mapbox', name: 'Mapbox Geocoding v6',
+    desc: '永久坐标存储及地图底图',
+    fields: [{ id: 'mapboxApiKey', label: 'Access Token', type: 'password', key: 'api_key' }],
+}];
 
 // ═══════════════════════════════════════════
 // 工具函数
@@ -278,7 +283,7 @@ function buildServiceRow(def, savedConfig, effective) {
             <div class="col-md-${12 / Math.min(def.fields.length, 4)}">
                 <label class="form-label small mb-1">${f.label}</label>
                 <div class="input-group">
-                    <input type="${f.type}" class="form-control form-control-sm" id="${f.id}" placeholder="${placeholder}" autocomplete="off">
+                    <input type="${f.type}" class="form-control form-control-sm" id="${f.id}" placeholder="${_esc(placeholder)}" autocomplete="off">
                     ${f.type === 'password' ? `<button class="btn btn-outline-secondary btn-sm" type="button" onclick="toggleKey('${f.id}', this)"><i class="bi bi-eye"></i></button>` : ''}
                 </div>
             </div>`;
@@ -324,7 +329,7 @@ function renderSearchServices(savedMap, effectiveMap) {
 }
 
 async function saveGenericService(service, btn) {
-    const def = [...EMAIL_SERVICES, ...SEARCH_SERVICES].find(d => d.service === service);
+    const def = [...EMAIL_SERVICES, ...SEARCH_SERVICES, ...MAP_SERVICES].find(d => d.service === service);
     if (!def) return;
     const payload = {};
     def.fields.forEach(f => {
@@ -353,6 +358,18 @@ async function deleteService(service) {
         await loadAll();
     } catch (err) {
         showToast('删除失败: ' + err.message, 'danger');
+    }
+}
+
+async function testMapbox(btn) {
+    btn.disabled = true;
+    try {
+        const result = await _fetchWithTimeout('/api/user-config/mapbox/test', {method: 'POST'}, 25000);
+        showToast(result.message, 'success');
+    } catch (err) {
+        showToast(err.message, 'danger');
+    } finally {
+        btn.disabled = false;
     }
 }
 
@@ -684,6 +701,7 @@ async function loadAll() {
         renderLlmConfig(savedMap.llm || null, effMap.llm || {});
         renderEmailServices(savedMap, effMap);
         renderSearchServices(savedMap, effMap);
+        document.getElementById('mapServiceRows').innerHTML = buildServiceRow(MAP_SERVICES[0], savedMap.mapbox, effMap.mapbox);
 
         const oauthStatus = await loadLinkedinOauthStatus();
         renderLinkedinConfig(savedMap.linkedin || null, effMap.linkedin || {}, oauthStatus);
