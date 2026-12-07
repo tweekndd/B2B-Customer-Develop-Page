@@ -2,6 +2,7 @@
 国家→语言映射表（V2.2 新增）
 用于多语言搜索：根据目标国家确定搜索语言、Google hl/lr/cr 参数
 """
+import re
 from typing import Dict, Optional, Tuple
 
 # 国家→语言信息映射
@@ -64,6 +65,26 @@ _COUNTRY_LANG_MAP: Dict[str, Tuple[str, str, str, str]] = {
 
     # ── 波兰语 ──
     "poland": ("Polish", "pl", "lang_pl", "countryPL"),
+
+    # ── 中东欧/北欧（V7.2 补齐，避免落入模糊匹配误判） ──
+    "romania": ("Romanian", "ro", "lang_ro", "countryRO"),
+    "moldova": ("Romanian", "ro", "lang_ro", "countryMD"),
+    "bulgaria": ("Bulgarian", "bg", "lang_bg", "countryBG"),
+    "czech republic": ("Czech", "cs", "lang_cs", "countryCZ"),
+    "czechia": ("Czech", "cs", "lang_cs", "countryCZ"),
+    "slovakia": ("Slovak", "sk", "lang_sk", "countrySK"),
+    "hungary": ("Hungarian", "hu", "lang_hu", "countryHU"),
+    "greece": ("Greek", "el", "lang_el", "countryGR"),
+    "croatia": ("Croatian", "hr", "lang_hr", "countryHR"),
+    "serbia": ("Serbian", "sr", "lang_sr", "countryRS"),
+    "slovenia": ("Slovenian", "sl", "lang_sl", "countrySI"),
+    "lithuania": ("Lithuanian", "lt", "lang_lt", "countryLT"),
+    "latvia": ("Latvian", "lv", "lang_lv", "countryLV"),
+    "estonia": ("Estonian", "et", "lang_et", "countryEE"),
+    "finland": ("Finnish", "fi", "lang_fi", "countryFI"),
+    "sweden": ("Swedish", "sv", "lang_sv", "countrySE"),
+    "norway": ("Norwegian", "no", "lang_no", "countryNO"),
+    "denmark": ("Danish", "da", "lang_da", "countryDK"),
 
     # ── 阿拉伯语国家（中东/北非） ──
     "saudi arabia": ("Arabic", "ar", "lang_ar", "countrySA"),
@@ -141,6 +162,11 @@ _COUNTRY_LANG_MAP: Dict[str, Tuple[str, str, str, str]] = {
 }
 
 
+def _contains_country_name(country_key: str, key: str) -> bool:
+    """整词包含判断：'oman' 不能命中 'romania'。"""
+    return re.search(rf"(?<!\w){re.escape(country_key)}(?!\w)", key) is not None
+
+
 def get_language_info(country: str, *, exact: bool = False) -> Optional[Dict]:
     """
     根据国家名称获取语言信息
@@ -158,10 +184,11 @@ def get_language_info(country: str, *, exact: bool = False) -> Optional[Dict]:
     info = _COUNTRY_LANG_MAP.get(key)
 
     if not info and not exact and key:
-        # 尝试部分匹配
-        for country_key, lang_info in _COUNTRY_LANG_MAP.items():
-            if country_key in key or key in country_key:
-                info = lang_info
+        # 部分匹配需按整词比较，且优先长名称（"czech republic" 先于 "czechia"）；
+        # 子串匹配会让 "romania" 命中 "oman" 而误判为阿拉伯语。
+        for country_key in sorted(_COUNTRY_LANG_MAP, key=len, reverse=True):
+            if _contains_country_name(country_key, key):
+                info = _COUNTRY_LANG_MAP[country_key]
                 break
 
     if not info:
