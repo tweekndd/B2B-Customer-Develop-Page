@@ -260,8 +260,9 @@ async function runGeocode() {
             const statusRes = await _fetchWithTimeout('/api/customers/geocode/status/' + taskId);
 
             if (statusRes.status === 'completed') {
-                const { succeeded, failed, skipped } = statusRes.stats;
-                showToast(`编码完成：成功 ${succeeded}，未匹配 ${failed}，跳过 ${skipped}`, failed ? 'warning' : 'success');
+                const { succeeded, failed, skipped, mode } = statusRes.stats;
+                const suffix = mode === 'temporary' ? '（当前 Mapbox 账户未开通永久地理编码，本次按临时模式执行）' : '';
+                showToast(`编码完成：成功 ${succeeded}，未匹配 ${failed}，跳过 ${skipped}${suffix}`, failed || mode === 'temporary' ? 'warning' : 'success');
                 loadMapData();
                 break;
             } else if (statusRes.status === 'failed') {

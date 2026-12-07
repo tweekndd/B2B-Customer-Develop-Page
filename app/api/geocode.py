@@ -51,10 +51,12 @@ def test_saved_mapbox_config(db: Session = Depends(get_db), current_user=Depends
     token = _mapbox_token(db, current_user.id)
     db.close()
     try:
-        test_mapbox_connection(token)
+        permanent = test_mapbox_connection(token)
     except MapboxError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
-    return {"message": "Mapbox 永久地理编码和底图连接成功。"}
+    if permanent:
+        return {"message": "Mapbox 永久地理编码和底图连接成功。"}
+    return {"message": "Mapbox 地理编码和底图连接成功。当前账户未开通永久地理编码，已自动使用临时模式。"}
 
 
 @router.get("/customers/map/tiles/{theme}/{zoom}/{x}/{y}.png")
