@@ -265,6 +265,7 @@ app.add_middleware(
     SessionMiddleware,
     secret_key=_SESSION_SECRET,
     max_age=86400 * 7,  # 7 天过期
+    https_only=True,    # 仅 HTTPS 下发 Secure Cookie（nginx 已全站 301 到 https）
 )
 
 
