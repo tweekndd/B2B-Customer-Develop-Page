@@ -289,6 +289,12 @@ async function approveDraft() {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ immediate: true }),
         });
         showToast('发送任务已处理', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('email_sent', {
+                company: (d.company_name || d.company || '').trim(),
+                source: '外联审批'
+            });
+        }
         bootstrap.Modal.getInstance(document.getElementById('reviewModal'))?.hide();
         loadPending(); loadAllDrafts(); loadSendLogs(); loadTasks();
     } catch (e) { showToast(e.message, 'danger'); }

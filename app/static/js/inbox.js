@@ -234,6 +234,9 @@ async function syncInbox(manual) {
     try {
         const r = await _fetchWithTimeout('/api/inbox/sync', { method: 'POST' }, 60000);
         alert(r.message || '同步完成');
+        if (typeof petEmit === 'function') {
+            petEmit('sync_completed', { count: r.new_count || r.total || 0, source: '回复中心' });
+        }
         _msgPage = 1;
         loadMessages();
         loadTodos();

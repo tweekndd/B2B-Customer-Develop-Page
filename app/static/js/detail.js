@@ -773,6 +773,9 @@ async function analyzeCustomer() {
     try {
         await _fetchWithTimeout(`/api/analyze/${customerId}`, { method: 'POST' });
         showToast('分析已完成', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('analysis_completed', { company: (document.getElementById('companyName')?.textContent || '').trim() });
+        }
         setTimeout(async () => {
             await loadDetail();
             hideAnalyzingBanner();
@@ -806,6 +809,12 @@ async function saveFollowUp() {
         saved.classList.remove('d-none');
         showToast('跟进记录已保存', 'success');
         setTimeout(() => saved.classList.add('d-none'), 2000);
+        // AI 伙伴：关键状态变更才反馈（已发邮件 / 无效线索）
+        if (typeof petEmit === 'function') {
+            const _company = (document.getElementById('companyName')?.textContent || '').trim();
+            if (status === '已发邮件') petEmit('email_marked_sent', { company: _company, status: status });
+            else if (status === '无效线索') petEmit('lead_marked_invalid', { company: _company, status: status });
+        }
     } catch (err) {
         showToast('保存失败: ' + err.message, 'danger');
     }
@@ -830,6 +839,9 @@ async function reanalyzeCustomer() {
         await _fetchWithTimeout(`/api/customers/${customerId}/re-analyze`, { method: 'POST' });
         await loadDetail();
         showToast('重新分析完成', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('analysis_completed', { company: (document.getElementById('companyName')?.textContent || '').trim() });
+        }
     } catch (err) {
         showToast('重新分析失败: ' + err.message, 'danger');
     }
@@ -887,6 +899,14 @@ async function hunterLookup() {
         const data = await _fetchWithTimeout(url, {}, 20000);
         _lastHunterEmails = data;
         renderHunterResult(data, resultEl);
+        // AI 伙伴：找到邮箱才反馈
+        if (typeof petEmit === 'function' && (data.emails || []).length > 0) {
+            petEmit('email_found', {
+                company: (document.getElementById('companyName')?.textContent || '').trim(),
+                count: (data.emails || []).length,
+                source: 'Hunter'
+            });
+        }
     } catch (err) {
         resultEl.classList.remove('d-none');
         resultEl.innerHTML = `<div class="alert alert-danger mb-0"><i class="bi bi-exclamation-triangle me-1"></i>查询失败: ${_esc(err.message)}</div>`;
@@ -1033,6 +1053,14 @@ async function waterfallLookup() {
         const data = await _fetchWithTimeout(`/api/waterfall/email-discovery?website=${encodeURIComponent(website)}`, {}, 30000);
         _lastWaterfallEmails = data;
         renderWaterfallResult(data, resultEl, statusEl);
+        // AI 伙伴：瀑布式找到邮箱才反馈
+        if (typeof petEmit === 'function' && (data.emails || []).length > 0) {
+            petEmit('email_found', {
+                company: (document.getElementById('companyName')?.textContent || '').trim(),
+                count: (data.emails || []).length,
+                source: '瀑布查找'
+            });
+        }
     } catch (err) {
         resultEl.classList.remove('d-none');
         resultEl.innerHTML = `<div class="alert alert-danger mb-0"><i class="bi bi-exclamation-triangle me-1"></i>查询失败: ${_esc(err.message)}</div>`;
@@ -1182,6 +1210,13 @@ async function saveWaterfallEmails(setStatus) {
             totalAdded += result.added;
         }
         showToast(`已保存 ${totalAdded} 个邮箱`, 'success');
+        if (totalAdded > 0 && typeof petEmit === 'function') {
+            petEmit('email_saved', {
+                company: (document.getElementById('companyName')?.textContent || '').trim(),
+                count: totalAdded,
+                source: setStatus || '瀑布查找'
+            });
+        }
         if (setStatus) {
             document.getElementById('followUpStatus').value = setStatus;
         }
@@ -1226,6 +1261,13 @@ async function saveHunterEmails(setStatus) {
         if (quickArea) quickArea.classList.add('d-none');
 
         showToast('✅ ' + result.message, 'success');
+        if ((result.added || 0) > 0 && typeof petEmit === 'function') {
+            petEmit('email_saved', {
+                company: (document.getElementById('companyName')?.textContent || '').trim(),
+                count: result.added,
+                source: 'Hunter'
+            });
+        }
 
         const c = await _fetchWithTimeout(`/api/customers/${customerId}`);
         renderDetail(c);
@@ -1287,6 +1329,13 @@ async function hunterLookupAndSetStatus(setStatus) {
         const saveResult = await _fetchWithTimeout(saveUrl, { method: 'POST' });
 
         showToast(`已保存 ${emails.length} 个邮箱并标记为「${setStatus}」`, 'success');
+        // AI 伙伴：标记状态是关键事件
+        if (typeof petEmit === 'function') {
+            const _c = (document.getElementById('companyName')?.textContent || '').trim();
+            if (setStatus === '已发邮件') petEmit('email_marked_sent', { company: _c, count: emails.length, status: setStatus });
+            else if (setStatus === '无效线索') petEmit('lead_marked_invalid', { company: _c, status: setStatus });
+            else petEmit('email_saved', { company: _c, count: emails.length, source: 'Hunter' });
+        }
 
         const c = await _fetchWithTimeout(`/api/customers/${customerId}`);
         renderDetail(c);
@@ -1328,6 +1377,9 @@ async function generateEmailDraft() {
         _lastEmailDraft = data;
         renderEmailDraft(data);
         showToast('开发信已生成', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('draft_generated', { company: (document.getElementById('companyName')?.textContent || '').trim() });
+        }
     } catch (err) {
         result.classList.remove('d-none');
         result.innerHTML = `<div class="alert alert-danger mb-0"><i class="bi bi-exclamation-triangle me-1"></i>生成失败: ${_esc(err.message)}</div>`;
@@ -1456,6 +1508,13 @@ async function syncEmailActivities() {
         let total = 0;
         Object.values(data.results || {}).forEach(s => { total += s.new_activities || 0; });
         showToast(`同步完成，新增 ${total} 条发信记录`, 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('sync_completed', {
+                company: (document.getElementById('companyName')?.textContent || '').trim(),
+                count: total,
+                source: '发信记录'
+            });
+        }
         await loadEmailActivities();
     } catch (err) {
         showToast('同步失败: ' + err.message, 'danger');

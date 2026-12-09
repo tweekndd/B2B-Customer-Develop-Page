@@ -1,0 +1,182 @@
+/* ============================================================
+   AI 伙伴悬浮窗（Companion）—— 全局消息气泡 + 宠物
+   复用主题变量，亮/暗模式自适应；固定右下角，低干扰。
+   ============================================================ */
+
+.companion {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    z-index: 1080;                 /* 低于 toast(1090) 与 modal，避免遮挡 */
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 10px;
+    font-family: var(--font-sans);
+    pointer-events: none;          /* 容器穿透，只有气泡与宠物可交互 */
+}
+
+.companion * { pointer-events: auto; }
+
+/* ── 消息气泡 ── */
+.companion-bubble {
+    position: relative;
+    max-width: 300px;
+    min-width: 180px;
+    padding: 12px 15px 12px 42px;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 16px 16px 5px 16px;
+    box-shadow: var(--shadow-lg);
+    font-size: 13.5px;
+    line-height: 1.55;
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+    transform-origin: bottom right;
+    transition: opacity .32s var(--ease-out), transform .38s var(--ease-spring);
+}
+.companion-bubble.show {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+.companion-bubble .cb-icon {
+    position: absolute;
+    left: 13px;
+    top: 13px;
+    font-size: 17px;
+    color: var(--accent-500);
+}
+.companion-bubble::after {
+    /* 小尾巴 */
+    content: '';
+    position: absolute;
+    right: 26px;
+    bottom: -7px;
+    width: 13px;
+    height: 13px;
+    background: var(--bg-card);
+    border-right: 1px solid var(--border-color);
+    border-bottom: 1px solid var(--border-color);
+    transform: rotate(45deg);
+}
+.companion-bubble .cb-close {
+    position: absolute;
+    right: 8px;
+    top: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 13px;
+    cursor: pointer;
+    padding: 2px 5px;
+    line-height: 1;
+}
+.companion-bubble .cb-close:hover { color: var(--text-primary); }
+
+/* 打字光标 */
+.companion-bubble .cb-caret {
+    display: inline-block;
+    width: 2px;
+    height: 1em;
+    margin-left: 2px;
+    vertical-align: -2px;
+    background: var(--accent-500);
+    animation: cb-blink .7s steps(1) infinite;
+}
+@keyframes cb-blink { 50% { opacity: 0; } }
+
+/* ── 宠物本体：GIF 像素人物 ──
+   素材 240×300（比例 4:5）。容器沿用原 58px 宽度视觉重量，
+   高度按 4:5 等比放大到 72px，保证人物完整、不变形。 */
+.companion-pet {
+    position: relative;
+    width: 58px;
+    height: 72px;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    cursor: pointer;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    transition: transform .25s var(--ease-spring), filter .25s ease;
+    animation: cp-float 4s ease-in-out infinite;
+    -webkit-tap-highlight-color: transparent;
+}
+.cp-sprite {
+    display: block;
+    width: 58px;
+    height: 72px;
+    object-fit: contain;
+    object-position: bottom center;
+    image-rendering: pixelated;          /* 像素画放大不糊 */
+    image-rendering: crisp-edges;
+    pointer-events: none;                /* 点击穿透到按钮 */
+    user-select: none;
+}
+.companion-pet:hover {
+    transform: scale(1.08) translateY(-2px);
+}
+.companion-pet:active { transform: scale(.94); }
+@keyframes cp-float {
+    0%, 100% { transform: translateY(0); }
+    50%      { transform: translateY(-4px); }
+}
+
+/* 情绪提示光环：用气泡图标色的弱光晕表达 mood，不干扰 GIF 本身播放 */
+.companion[data-mood="excited"] .companion-pet { filter: drop-shadow(0 0 8px rgba(59,130,246,.45)); }
+.companion[data-mood="happy"] .companion-pet   { filter: drop-shadow(0 3px 6px rgba(59,130,246,.22)); }
+.companion[data-mood="calm"] .companion-pet    { filter: saturate(.85); }
+
+/* 思考中的小圆点 */
+.companion-thinking {
+    display: flex;
+    gap: 4px;
+    padding: 2px 4px;
+}
+.companion-thinking i {
+    width: 5px; height: 5px;
+    border-radius: 50%;
+    background: var(--accent-400);
+    animation: cp-dot 1s infinite ease-in-out;
+}
+.companion-thinking i:nth-child(2) { animation-delay: .15s; }
+.companion-thinking i:nth-child(3) { animation-delay: .3s; }
+@keyframes cp-dot {
+    0%, 60%, 100% { opacity: .3; transform: translateY(0); }
+    30%           { opacity: 1; transform: translateY(-3px); }
+}
+
+/* 静音角标 */
+.companion-mute-badge {
+    position: absolute;
+    right: 0;
+    bottom: 4px;
+    width: 19px;
+    height: 19px;
+    border-radius: 50%;
+    background: var(--slate-700);
+    color: #fff;
+    font-size: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px solid var(--bg-body);
+    box-shadow: var(--shadow-sm);
+}
+.companion.muted .companion-pet {
+    filter: grayscale(.9) !important;
+    animation: none;
+}
+
+/* 小屏适配 */
+@media (max-width: 576px) {
+    .companion { right: 14px; bottom: 14px; }
+    .companion-bubble { max-width: min(76vw, 280px); }
+}
+
+/* 尊重减少动画偏好：停止浮动与打字光标（GIF 已在 JS 中切换为静态首帧） */
+@media (prefers-reduced-motion: reduce) {
+    .companion-pet, .companion-bubble .cb-caret { animation: none !important; }
+}

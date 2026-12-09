@@ -1,5 +1,28 @@
 # 更新日志
 
+## v7.1 全局 AI 悬浮伙伴 + 像素人物角色（2026-12-09）
+
+> 本节并入 V7.1（数据同步全面化版本）；该版本的「大文件异步导入 / 数据同步增强」改动见 git 提交 `2b35f4f`，此处记录同批次新增的全局 AI 悬浮伙伴与像素人物角色。
+
+### ✨ 全局 AI 反馈宠物（Companion）
+
+新增贯穿全局的 AI 悬浮窗/宠物：在**关键业务事件**发生时调用 AI API 动态生成一句简短、自然、带鼓励/提示语气的中文反馈并弹出（如「Acme 已标记为已发邮件，又推进了一步！」）。文案全部由 AI 实时生成，前端零固定话术。
+
+- **后端 `app/api/companion.py`**：新增 `POST /api/companion/react`，事件白名单 11 类（已发邮件 / 邮件发出 / 找到邮箱 / 保存邮箱 / 同步完成 / 无效线索 / 分析完成 / 草稿生成 / 搜索启动·完成 / 导入完成）；上下文白名单 + 长度截断 + 换行清洗防 Prompt 注入；服务端按用户限流（20s/8 次）；复用统一 LLM 架构 `get_llm_manager().chat()`（用户 Key 优先 + 自动降级），6s 超时；任何失败返回 200 + 带公司名/数量插值的兜底文案，绝不阻断主流程。路由已在 `app/api/__init__.py` 注册。
+- **前端 `app/static/js/companion.js` + `app/static/css/companion.css`**：`base.html` 全局引入，覆盖所有继承页（登录页独立布局无需引入）。事件总线 `window.petEmit(event, context)`；防打扰调度：全局节流 6s、同事件去重 20s、23:00–07:00 静默、`document.hidden` 不弹、点击宠物静音（localStorage 持久化）、气泡 5s 自动收起、打字机效果。CSS 复用主题变量，亮/暗自适应，右下角低干扰定位（z-index 1080，低于 toast/modal）。
+- **关键事件埋点**（均在各业务脚本的**成功分支**，页面切换/主题切换/Tab 切换/刷新加载等无意义操作不埋点）：`detail.js`（已发邮件、无效线索、Hunter/瀑布式找到邮箱、保存邮箱、发信记录同步、AI 分析、草稿生成）、`index.js`（Excel 导入、单个/批量分析）、`discovery.js`（搜索启动）、`hunter.js`（Hunter 查找）、`inbox.js`（回复中心同步）、`outreach.js`（邮件审批发送）、`sync.js`（数据同步导入完成）。
+
+### 🧑 宠物角色替换为像素 GIF 人物
+
+将原 CSS 绘制的机器人脸替换为像素风 Q 版人物（方大同），保留全部布局、风格、尺寸比例与交互逻辑。
+
+- **素材**：`app/static/img/companion/fang_datong_pixel_idle_animation.gif`（240×300、8 帧、130ms/帧、无限循环、透明背景、呼吸+摆动待机）；另导出首帧静态图 `fang_datong_pixel_idle_static.png` 供 `prefers-reduced-motion` 使用。
+- **角色渲染**：宠物 DOM 由 `cp-face/cp-eye/cp-mouth` 改为 `<img class="cp-sprite">`；容器 58×58 圆形改为 58×72（4:5 等比，视觉重量不变），`object-fit:contain` + `image-rendering:pixelated` 保证像素清晰不变形；情绪光环用 `drop-shadow`/`saturate` 表达，静音灰度保留。
+- **动作序列机制**：`probeActions()` 启动时探测 `happy/excited/calm` 三个 GIF 是否存在，`setMood()` 切换到对应 GIF 并从头播放、4s 后回 idle；缺失动作一律回退 idle，不显示破图。**新增动作只需把 `fang_datong_pixel_{happy|excited|calm}_animation.gif` 放进同目录即自动生效，无需改代码**（须与 idle 同为 240×300、透明背景、全身同机位，否则切换会跳位）。
+- **限制**：当前素材仅 idle 一段动画，三种情绪动作未提供，均回退 idle；GIF 无限循环无法真正「播一次即停」，以 4s 超时回 idle 模拟。
+
+**验证**：新增 `tests/test_companion.py` 12 项全通过（上下文清洗/情绪映射/兜底插值/限流/白名单拒绝/AI 成功·失败·超时路径）；JS/Python 语法检查通过；路由注册、未登录 401、静态资源与首页注入均通过。说明：全量 `pytest tests/` 存在既有失败（评分引擎等未改动模块），经 git stash 对比确认在基线代码上同样失败，与本版本改动无关。无数据库迁移、无新增依赖。
+
 ## v6.5 全行业通用化（2026-10-29）
 
 ### 🌐 从「机器人行业专用」改为「全行业通用」

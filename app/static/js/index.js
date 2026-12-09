@@ -205,6 +205,9 @@ async function importExcel() {
         result.innerHTML = `<i class="bi bi-check-circle me-1"></i> ${data.message}<br><small class="text-muted">文件中 ${data.total_in_file} 条，成功导入 ${data.imported} 条</small>`;
         result.classList.remove('d-none');
         showToast('导入成功', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('import_completed', { count: data.imported || 0, source: 'Excel' });
+        }
         loadCustomers();
         loadStats();
     } catch (err) {
@@ -224,6 +227,9 @@ async function analyzeSingle(id) {
         await _fetchWithTimeout(`/api/analyze/${id}`, { method: 'POST' }, 120000);
         loadCustomers(); loadStats();
         showToast('分析完成', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('analysis_completed', {});
+        }
     } catch (err) {
         showToast('分析失败: ' + err.message, 'danger');
     }
@@ -239,6 +245,9 @@ async function analyzeAll() {
         const data = await _fetchWithTimeout('/api/analyze-all', { method: 'POST' }, 600000);
         loadCustomers(); loadStats();
         showToast(`批量分析完成！共分析 ${data.analyzed_count} 个客户`, 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('analysis_completed', { count: data.analyzed_count || 0 });
+        }
     } catch (err) {
         showToast('批量分析失败: ' + err.message, 'danger');
     } finally {

@@ -53,6 +53,9 @@ async function quickHunterSearch() {
 
         const data = await _fetchWithTimeout(url, {}, 20000);
         renderQuickResult(data);
+        if (typeof petEmit === 'function' && (data.emails || []).length > 0) {
+            petEmit('email_found', { count: (data.emails || []).length, source: 'Hunter' });
+        }
     } catch (err) {
         const resultEl = document.getElementById('hQuickResult');
         resultEl.classList.remove('d-none');

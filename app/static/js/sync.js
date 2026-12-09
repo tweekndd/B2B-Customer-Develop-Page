@@ -285,6 +285,9 @@ function watchImportProgress(jobId) {
                   ? `<br><small class="text-secondary">跟进数据：状态历史 ${imp.status_history ?? 0} · 待办 ${imp.todos ?? 0} · 发信 ${imp.email_activities ?? 0} · 草稿 ${imp.outreach_drafts ?? 0} · 黑名单 ${imp.blacklist ?? 0}</small>`
                   : ''}
             `;
+            if (typeof petEmit === 'function') {
+                petEmit('import_completed', { count: imp.customers ?? 0, source: '数据同步' });
+            }
         }
         result.style.display = 'block';
         refreshStatus();

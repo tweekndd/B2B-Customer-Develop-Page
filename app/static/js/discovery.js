@@ -162,6 +162,9 @@ async function startSearch() {
             _startFallbackCheck();
         }
         showToast('搜索任务已启动', 'success');
+        if (typeof petEmit === 'function') {
+            petEmit('search_started', { country: country, keyword: keyword });
+        }
     } catch (err) {
         showToast('启动失败: ' + err.message, 'danger');
     } finally {

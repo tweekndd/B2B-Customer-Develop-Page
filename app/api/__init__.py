@@ -32,6 +32,8 @@ from app.api.outreach import router as _outreach  # noqa: E402
 from app.api.mail_sender_accounts import router as _mail_sender_accounts  # noqa: E402
 # Phase2（回复同步与 AI 分类）新增
 from app.api.inbox import router as _inbox  # noqa: E402
+# 全局 AI 伙伴（悬浮窗/宠物）反馈
+from app.api.companion import router as _companion  # noqa: E402
 
 # 合并路由（子路由器无 prefix，由顶层 /api 统一提供）
 # auth 和 users 无路径冲突，放在最前面
@@ -48,6 +50,7 @@ router.include_router(_mail_sender_accounts)
 router.include_router(_prompts)
 router.include_router(_outreach)
 router.include_router(_inbox)
+router.include_router(_companion)
 router.include_router(_customers)
 router.include_router(_discovery)
 router.include_router(_sync)
