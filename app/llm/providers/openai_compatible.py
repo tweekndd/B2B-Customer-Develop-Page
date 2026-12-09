@@ -9,8 +9,9 @@ base_url 支持两种形式：
   - https://api.deepseek.com        → 自动拼接 /chat/completions
   - https://.../chat/completions    → 直接使用
 """
+import json
 import logging
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, AsyncGenerator
 
 import httpx
 
@@ -146,6 +147,76 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             "max_tokens": max_tokens,
         }
         return await self._post(payload, model)
+
+    async def chat_stream(
+        self,
+        messages: List[Dict[str, Any]],
+        model: Optional[str] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+    ) -> AsyncGenerator[str, None]:
+        """流式对话：逐段 yield 文本增量（OpenAI 兼容 SSE）。
+
+        与 chat() 使用同一份配置（api_key/base_url/model），仅请求 stream=true。
+        异常同样归类为 LLMError 子类抛出，由调用方决定展示。
+        """
+        model = model or self.default_model
+        if not self.api_key:
+            raise LLMAuthenticationError("未配置 API Key")
+        if not model:
+            raise LLMError("未配置模型")
+
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        client = _get_shared_client(self.timeout)
+        try:
+            async with client.stream(
+                "POST",
+                self._build_url(),
+                headers=self._build_headers(),
+                json=payload,
+            ) as response:
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    self._classify_http_error(e)
+
+                async for line in response.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        if data_str == "[DONE]":
+                            break
+                        continue
+                    try:
+                        chunk = json.loads(data_str)
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+                    # 部分厂商在流里返回错误对象
+                    if isinstance(chunk, dict) and "error" in chunk:
+                        err = chunk["error"]
+                        msg = err.get("message", "") if isinstance(err, dict) else str(err)
+                        raise LLMContentError(f"模型流式返回错误: {msg}")
+                    try:
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        piece = delta.get("content")
+                        if piece:
+                            yield piece
+                    except (AttributeError, IndexError, TypeError):
+                        continue
+        except httpx.TimeoutException as e:
+            raise LLMTimeoutError(f"请求超时（>{self.timeout}s）") from e
+        except httpx.HTTPError as e:
+            raise LLMConnectionError(f"网络请求失败: {e}") from e
 
     async def test_connection(self, model: Optional[str] = None) -> str:
         """发送 "Hello" 测试消息，返回实际使用的模型名"""

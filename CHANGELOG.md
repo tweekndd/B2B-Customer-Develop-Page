@@ -28,7 +28,14 @@
 - **多轮会话** `app/api/companion.py`：新增 `POST /api/companion/chat`（会话 ID 由前端 sessionStorage 生成、服务端按「用户 + 会话 ID」隔离存储历史）+ `POST /api/companion/chat/reset`；复用统一 LLM 架构，系统提示词设定「方大同」角色与安全边界；单条 2000 字上限、历史 20 条上限、会话 30 分钟 TTL、限流 15 条/分钟、12s 超时；AI 不可用时返回友好兜底文案，始终 200 不阻断。
 - **前端**：`app/static/js/companion.js` / `companion.css` 新增对话模块（会话 ID 生成、消息渲染、发送/重置/关闭、输入框自适应），复用主题变量，亮/暗自适应。
 
-**验证**：`tests/test_companion.py` 19 项全通过（含对话多轮历史累积、会话隔离、条数上限、重置、限流、清洗、兜底）（上下文清洗/情绪映射/兜底插值/限流/白名单拒绝/AI 成功·失败·超时路径）；JS/Python 语法检查通过；路由注册、未登录 401、静态资源与首页注入均通过。说明：全量 `pytest tests/` 存在既有失败（评分引擎等未改动模块），经 git stash 对比确认在基线代码上同样失败，与本版本改动无关。无数据库迁移、无新增依赖。
+### 🔧 AI 对话：配置动态读取 + 流式输出 + 错误原因细化
+
+- **配置动态读取（修正「不按用户配置调用」）**：对话链路显式调用 `resolve_config_for_user(user_id)` 读取用户「首选默认模型 / Base URL / API Key」——用户在 AI 设置页保存 `glm-4-flash-250414` 与 Key 后，对话请求即使用该模型名与接口地址；未配置时回退项目既有默认（`GLM_DEFAULT_MODEL` + `GLM_API_URL`）。非流式响应新增 `meta` 字段返回脱敏后的实际配置（provider / model / base_url / 密钥来源 / 来源类型），前端状态栏即时显示「本次用的是你的配置还是系统默认、哪个模型」。
+- **流式输出**：新增 `POST /api/companion/chat/stream`（SSE），依次推送 `meta` → `delta`（逐字增量）→ `done`；LLM 层新增 `BaseLLMProvider.chat_stream` / `OpenAICompatibleProvider.chat_stream` / `LLMManager.chat_stream`，与 `chat()` 共用同一份配置解析，仅请求参数增加 `stream:true`，逐段解析 `choices[0].delta.content`。前端 `companion.js` 改用 `fetch` + `ReadableStream` 读取，逐字显示，12s 整体超时。
+- **错误原因细化**：`_describe_llm_error()` 把底层异常翻译成中文可行动提示（Key 无效 401/403、限流 429、模型不可用 5xx、超时、网络/URL 错误、内容解析失败、未配置 Key）；SSE 出错发 `error` 事件带 `reason`+`detail`，非流式响应带 `error` 字段，前端直接展示，不再笼统显示「服务暂时不可用」。
+- **安全与边界**：会话 ID 正则校验、单条 2000 字上限、历史 20 条上限、30 分钟 TTL、15 条/分钟限流保持；meta 绝不返回明文 Key。
+
+**验证**：`tests/test_companion.py` 27 项全通过（新增：配置显式读取与回退、错误原因映射、无 Key 详细报错、成功返回 meta、流式 meta/delta/done 事件序列、流式 error 详细原因、Provider 层 SSE delta 解析；原有：多轮历史累积、会话隔离、条数上限、重置、限流、清洗、兜底）；JS/Python 语法检查通过；路由注册、未登录 401、静态资源与首页注入均通过。关键验证场景：①用户在设置页设 `glm-4-flash-250414`+Key → 对话 meta 显示该模型与「你的配置」且请求 model/URL 正确；②未配置 → 回退默认模型且提示未配置密钥；③Key 无效/模型不存在/限流/超时/网络故障 → 各自显示对应详细原因；④流式逐字显示、多轮上下文正确、新对话清空历史。说明：全量 `pytest tests/` 存在既有失败（评分引擎、依赖测试库用户配置的用户配置/Provider 用例等未改动模块），与基线一致，与本版本改动无关。无数据库迁移、无新增依赖。
 
 ## v6.5 全行业通用化（2026-10-29）
 

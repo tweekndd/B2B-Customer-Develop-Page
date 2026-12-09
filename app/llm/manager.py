@@ -14,7 +14,7 @@ LLM Manager（V5.0 新增）
                     → AI Model API
 """
 import logging
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, AsyncGenerator
 
 from app.llm.config import LLMConfig, resolve_config
 from app.llm.providers.base import BaseLLMProvider, LLMChatResult
@@ -83,6 +83,35 @@ class LLMManager:
         if result is not None:
             result.provider = canonical_provider(config.provider or "glm")
         return result
+
+    def resolve_config_for_user(self, user_id: Optional[int] = None) -> LLMConfig:
+        """显式解析某用户本次调用实际使用的配置。
+
+        业务方（如 AI 对话）可用它把「模型名 / 接口 URL / Key 来源」填入请求上下文，
+        确保用的是用户配置而不是写死的默认值。未配置时返回项目既有默认（环境变量）。
+        """
+        return resolve_config(user_id)
+
+    async def chat_stream(
+        self,
+        messages: List[Dict[str, Any]],
+        user_id: Optional[int] = None,
+        model: Optional[str] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+    ) -> AsyncGenerator[str, None]:
+        """流式对话：与 chat() 共用同一份配置解析（用户优先 → 环境变量回退）。"""
+        config = resolve_config(user_id)
+        if not config.api_key:
+            raise ValueError("未配置 LLM API Key（用户设置或环境变量 GLM_API_KEY 均未配置）")
+        provider = self.get_provider(config)
+        async for piece in provider.chat_stream(
+            messages,
+            model=model or config.default_model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        ):
+            yield piece
 
     async def test_connection(
         self,

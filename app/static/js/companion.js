@@ -9,7 +9,8 @@
       - 同一事件去重（默认 20s 内不重复）
       - 静默时段（默认 23:00-07:00 不弹出）
       - 提示音可在对话框内静音/恢复（localStorage 持久化）
-   5. AI 对话：点击宠物打开对话框，支持多轮对话、Enter 发送、Esc 关闭、新对话。
+   5. AI 对话：点击宠物打开对话框，支持多轮流式对话（SSE 逐字显示）、Enter 发送、Esc 关闭、新对话；
+      状态栏展示本次实际使用的模型与配置来源，出错时显示详细原因。
       - 页面隐藏(document.hidden)时不弹出
       - 气泡 5s 自动收起，可手动关闭
    4. 文案动态：全部来自 AI API，前端不写死话术；请求失败则静默跳过。
@@ -20,6 +21,7 @@
     var CONFIG = {
         apiEndpoint: '/api/companion/react',
         chatEndpoint: '/api/companion/chat',
+        chatStreamEndpoint: '/api/companion/chat/stream',
         chatResetEndpoint: '/api/companion/chat/reset',
         sessionKey: 'companionChatSession',
         minGapMs: 6000,          // 两次反馈之间的全局最小间隔
@@ -276,6 +278,17 @@
         if (status) status.textContent = busy ? '思考中…' : '在线 · 有问题尽管问';
     }
 
+    function setChatStatus(meta) {
+        var status = document.querySelector('#ccStatus');
+        if (!status || !meta) return;
+        var src = meta.source === 'user' ? '你的配置' : '系统默认';
+        var model = meta.model || '';
+        var extra = meta.api_key_set ? '' : ' · 未配置密钥';
+        status.textContent = '在线 · ' + src + ' / ' + model + extra;
+        status.title = '本次对话使用：' + (meta.provider || '') + ' / ' + model +
+            (meta.base_url ? ' @ ' + meta.base_url : '') + '（密钥来源：' + src + '）';
+    }
+
     function sendChat() {
         if (!state.chatInput || state.chatSending) return;
         var text = state.chatInput.value.trim();
@@ -287,14 +300,14 @@
         autoGrowInput();
         setChatBusy(true);
 
-        var typing = appendMessage('assistant', '');
-        if (typing) {
-            var bubble = typing.querySelector('.cc-msg-bubble');
-            bubble.innerHTML = '<span class="cc-typing"><i></i><i></i><i></i></span>';
-        }
+        var answerEl = appendMessage('assistant', '');
+        var answerBubble = answerEl ? answerEl.querySelector('.cc-msg-bubble') : null;
+        if (answerBubble) answerBubble.innerHTML = '<span class="cc-typing"><i></i><i></i><i></i></span>';
+        var answerText = '';
+        var startedTyping = false;
 
         var controller = ('AbortController' in window) ? new AbortController() : null;
-        var timeout = setTimeout(function () { if (controller) controller.abort(); }, 16000);
+        var timeout = setTimeout(function () { if (controller) controller.abort(); }, 20000);
         var opts = {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -302,23 +315,93 @@
         };
         if (controller) opts.signal = controller.signal;
 
-        fetch(CONFIG.chatEndpoint, opts)
-            .then(function (r) { return r.ok ? r.json() : { reply: '服务暂时不可用，请稍后再试。', fallback: true }; })
-            .then(function (data) {
-                clearTimeout(timeout);
-                setChatBusy(false);
-                if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-                var reply = (data && data.reply) || '我暂时无法回答，请稍后再试。';
-                appendMessage('assistant', reply, !!data.fallback);
-                state.chatHistory.push({ role: 'assistant', content: reply });
-                if (state.chatInput) state.chatInput.focus();
+        function finish(errOccurred) {
+            clearTimeout(timeout);
+            setChatBusy(false);
+            if (!answerEl || !answerBubble) return;
+            if (!startedTyping && !errOccurred) {
+                // 没有任何增量：保留占位提示
+                answerBubble.textContent = '（未收到回复内容）';
+            }
+            if (state.chatInput) state.chatInput.focus();
+        }
+
+        fetch(CONFIG.chatStreamEndpoint, opts)
+            .then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                if (!r.body || !r.body.getReader) throw new Error('浏览器不支持流式读取');
+                var reader = r.body.getReader();
+                var decoder = new TextDecoder('utf-8');
+                var buffer = '';
+
+                function handleEvent(block) {
+                    var eventName = 'message';
+                    var dataLines = [];
+                    block.split('\n').forEach(function (line) {
+                        if (line.indexOf('event:') === 0) eventName = line.slice(6).trim();
+                        else if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).trim());
+                    });
+                    if (!dataLines.length) return;
+                    var data = null;
+                    try { data = JSON.parse(dataLines.join('\n')); } catch (e) { return; }
+
+                    if (eventName === 'meta') {
+                        if (data && data.meta) setChatStatus(data.meta);
+                    } else if (eventName === 'delta') {
+                        if (!startedTyping && answerBubble) {
+                            answerBubble.textContent = '';
+                            startedTyping = true;
+                        }
+                        answerText += (data && data.text) || '';
+                        if (answerBubble) answerBubble.textContent = answerText;
+                        if (state.chatLog) state.chatLog.scrollTop = state.chatLog.scrollHeight;
+                    } else if (eventName === 'done') {
+                        if (data && data.meta) setChatStatus(data.meta);
+                        var finalText = answerText.trim();
+                        if (finalText) {
+                            state.chatHistory.push({ role: 'assistant', content: finalText });
+                            if (answerBubble) answerBubble.textContent = finalText;
+                        }
+                        finish(false);
+                    } else if (eventName === 'error') {
+                        var reason = (data && (data.reason || data.detail)) || 'AI 回复失败。';
+                        if (answerBubble) answerBubble.textContent = reason;
+                        if (answerEl) answerEl.classList.add('cc-msg-error');
+                        finish(true);
+                    }
+                }
+
+                function pump() {
+                    return reader.read().then(function (res) {
+                        if (res.done) {
+                            buffer += decoder.decode();
+                            // 流结束仍未收到 done/error：按已收到的文本收尾
+                            var blocks = buffer.split('\n\n');
+                            blocks.forEach(function (b) { if (b.trim()) handleEvent(b); });
+                            if (answerText.trim()) {
+                                state.chatHistory.push({ role: 'assistant', content: answerText.trim() });
+                            }
+                            finish(false);
+                            return;
+                        }
+                        buffer += decoder.decode(res.value, { stream: true });
+                        var parts = buffer.split('\n\n');
+                        buffer = parts.pop();
+                        parts.forEach(function (b) { if (b.trim()) handleEvent(b); });
+                        return pump();
+                    });
+                }
+                return pump();
             })
             .catch(function (err) {
                 clearTimeout(timeout);
                 setChatBusy(false);
-                if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-                appendMessage('assistant', '网络似乎开小差了，请稍后再试。', true);
-                log('对话请求失败：', err && err.name);
+                var msg = (err && err.name === 'AbortError')
+                    ? '请求超时或已取消，请重试。'
+                    : '网络似乎开小差了，请稍后再试。';
+                if (answerBubble) answerBubble.textContent = msg;
+                if (answerEl) answerEl.classList.add('cc-msg-error');
+                log('对话请求失败：', err && err.name, err && err.message);
             });
     }
 

@@ -8,7 +8,7 @@ LLM Provider 抽象基类（V5.0 新增）
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, AsyncGenerator
 
 
 @dataclass
@@ -55,6 +55,18 @@ class BaseLLMProvider(ABC):
         不负责：重试、Fallback（由 LLMRouter 负责）
         """
         raise NotImplementedError
+
+    async def chat_stream(
+        self,
+        messages: List[Dict[str, Any]],
+        model: Optional[str] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+    ) -> AsyncGenerator[str, None]:
+        """流式对话：逐段 yield 文本增量。默认降级为一次性返回（非流式 Provider 可覆盖）。"""
+        result = await self.chat(messages, model=model, temperature=temperature, max_tokens=max_tokens)
+        if result and result.content:
+            yield result.content
 
     @abstractmethod
     async def test_connection(self, model: Optional[str] = None) -> str:

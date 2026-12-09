@@ -12,6 +12,7 @@ AI 伙伴（悬浮窗/宠物）反馈 + 对话 API
   会话 ID 格式校验、消息长度上限。
 """
 import asyncio
+import json
 import logging
 import re
 import time
@@ -19,9 +20,12 @@ from collections import deque
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.llm.manager import get_llm_manager
+from app.llm import exceptions as llm_exc
+from app.llm.registry import normalize_base_url, safe_url_display
 
 logger = logging.getLogger("companion")
 
@@ -250,6 +254,8 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     fallback: bool = False
+    meta: Optional[Dict[str, Any]] = None   # 实际使用的模型/接口/来源（脱敏，不含 Key）
+    error: Optional[str] = None             # 出错时的详细原因（成功时为 None）
 
 
 def _chat_rate_limited(user_id: Optional[int]) -> bool:
@@ -285,68 +291,196 @@ def _cleanup_chat_sessions(now: float) -> None:
         _chat_sessions.pop(k, None)
 
 
-async def _chat_generate(history: List[Dict[str, str]], user_id: Optional[int]) -> Optional[str]:
-    """调用统一 LLM 架构生成对话回复；任何失败返回 None。"""
-    messages = [{"role": "system", "content": _CHAT_SYSTEM_PROMPT}] + history
-    try:
-        call = get_llm_manager().chat(
-            messages,
-            user_id=user_id,
-            temperature=0.7,
-            max_tokens=1024,
-        )
-        result = await asyncio.wait_for(call, timeout=_CHAT_AI_TIMEOUT)
-        if result is None:
-            return None
-        text = (result.content or "").strip()
-        text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
-        text = text.strip()
-        return text[:2000] or None
-    except asyncio.TimeoutError:
-        logger.warning("[companion.chat] AI 回复超时 uid=%s", user_id)
-    except Exception as exc:
-        logger.warning("[companion.chat] AI 回复失败 uid=%s 错误=%s", user_id, type(exc).__name__)
-    return None
+def _resolve_chat_config(user_id: Optional[int]) -> Dict[str, Any]:
+    """显式解析本次对话实际使用的配置。
+
+    动态读取用户配置（模型名 / 接口 URL / Key），未配置时走项目既有默认（环境变量）。
+    返回的 meta 绝不包含明文 Key，只给出布尔标志与来源，便于前端展示「用的是谁的配置」。
+    """
+    manager = get_llm_manager()
+    cfg = manager.resolve_config_for_user(user_id)
+    provider = (cfg.provider or "glm").strip() or "glm"
+    model = (cfg.default_model or "").strip()
+    # 与 manager.get_provider → GLMProvider 的默认值保持一致（未配置模型时的既有默认）
+    if not model:
+        from app.llm.config import GLM_DEFAULT_MODEL
+        model = GLM_DEFAULT_MODEL
+    root_url = normalize_base_url(cfg.base_url, provider)
+    return {
+        "provider": provider,
+        "model": model,
+        "base_url": safe_url_display(root_url) if root_url else "",
+        "api_key_set": bool(cfg.api_key),
+        "source": "user" if user_id and cfg.api_key else "env",
+        "model_from_user": bool(user_id and cfg.api_key and cfg.default_model),
+    }
 
 
-@router.post("/companion/chat", response_model=ChatResponse)
-async def companion_chat(payload: ChatRequest, request: Request) -> ChatResponse:
-    """多轮 AI 对话。永远返回 200，失败返回友好兜底文案，不阻断前端。"""
-    user_id = request.session.get("user_id")
-    sid = payload.session_id.strip()
+def _describe_llm_error(exc: BaseException) -> str:
+    """把底层异常翻译成用户能看懂、能据此行动的详细原因。"""
+    if isinstance(exc, llm_exc.LLMAuthenticationError):
+        return "API Key 无效或无权限（供应商返回 401/403）。请到「AI 设置」检查密钥是否填写正确、是否已过期。"
+    if isinstance(exc, llm_exc.LLMRateLimitError):
+        return "AI 服务触发频率限制（HTTP 429），通常是密钥额度用尽或调用过于频繁。请稍后再试或更换模型。"
+    if isinstance(exc, llm_exc.LLMModelUnavailableError):
+        return "所配置的模型暂不可用或接口返回服务端错误（HTTP 5xx）。请确认模型名是否正确、该模型是否对你的密钥开放。"
+    if isinstance(exc, llm_exc.LLMTimeoutError):
+        return f"AI 服务响应超时（超过 {int(_CHAT_AI_TIMEOUT)} 秒）。可能是网络较慢或模型负载高，请重试。"
+    if isinstance(exc, llm_exc.LLMConnectionError):
+        return "无法连接到 AI 服务接口。请检查网络、接口地址（Base URL）是否正确、以及是否需要代理。"
+    if isinstance(exc, llm_exc.LLMContentError):
+        return f"AI 服务返回的内容无法解析：{str(exc)[:120]}"
+    if isinstance(exc, asyncio.TimeoutError):
+        return f"请求超时（超过 {int(_CHAT_AI_TIMEOUT)} 秒），请稍后重试。"
+    return f"未知错误（{type(exc).__name__}）：{str(exc)[:160]}"
 
-    if not _CHAT_SESSION_RE.match(sid):
-        return ChatResponse(reply="会话标识无效，请刷新页面重试。", fallback=True)
-    if _chat_rate_limited(user_id):
-        return ChatResponse(reply="消息发得太快啦，稍等几秒再继续吧。", fallback=True)
 
-    now = time.monotonic()
-    _cleanup_chat_sessions(now)
+def _chat_messages(history: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    return [{"role": "system", "content": _CHAT_SYSTEM_PROMPT}] + history
 
+
+def _get_session(user_id: Optional[int], sid: str, now: float) -> Dict[str, Any]:
     key = f"{user_id or 'anon'}:{sid}"
     session = _chat_sessions.setdefault(key, {"messages": [], "ts": now})
     session["ts"] = now
+    return session
 
-    user_msg = _clean_chat_message(payload.message)
-    if not user_msg:
-        return ChatResponse(reply="请输入有效内容。", fallback=True)
 
-    history = list(session["messages"])
-    history.append({"role": "user", "content": user_msg})
-
-    reply = await _chat_generate(history, user_id)
-    if not reply:
-        return ChatResponse(
-            reply="抱歉，我暂时连不上 AI 服务。请到「AI 设置」检查 API Key 配置，或稍后再试。",
-            fallback=True,
-        )
-
-    # 写回历史：保留最近 N 条，避免无限增长
+def _save_history(session: Dict[str, Any], history: List[Dict[str, str]], reply: str) -> None:
     updated = history + [{"role": "assistant", "content": reply}]
     session["messages"] = updated[-_CHAT_MAX_TURNS:]
     session["ts"] = time.monotonic()
 
-    return ChatResponse(reply=reply, fallback=False)
+
+@router.post("/companion/chat", response_model=ChatResponse)
+async def companion_chat(payload: ChatRequest, request: Request) -> ChatResponse:
+    """多轮 AI 对话（非流式，保留向后兼容）。动态读取用户配置并说明实际使用的模型与错误原因。"""
+    user_id = request.session.get("user_id")
+    sid = payload.session_id.strip()
+    meta = _resolve_chat_config(user_id)
+
+    if not _CHAT_SESSION_RE.match(sid):
+        return ChatResponse(reply="会话标识无效，请刷新页面重试。", fallback=True, meta=meta)
+    if _chat_rate_limited(user_id):
+        return ChatResponse(reply="消息发得太快啦，稍等几秒再继续吧。", fallback=True, meta=meta)
+    if not meta["api_key_set"]:
+        return ChatResponse(
+            reply="尚未配置可用的 AI 密钥，且服务器也未设置默认密钥。请到「AI 设置」填写 API Key 后重试。",
+            fallback=True, meta=meta,
+            error="未配置 LLM API Key（用户配置为空且环境变量 GLM_API_KEY / DEEPSEEK_API_KEY 未设置）",
+        )
+
+    now = time.monotonic()
+    _cleanup_chat_sessions(now)
+    session = _get_session(user_id, sid, now)
+
+    user_msg = _clean_chat_message(payload.message)
+    if not user_msg:
+        return ChatResponse(reply="请输入有效内容。", fallback=True, meta=meta)
+
+    history = list(session["messages"])
+    history.append({"role": "user", "content": user_msg})
+
+    try:
+        call = get_llm_manager().chat(
+            _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024
+        )
+        result = await asyncio.wait_for(call, timeout=_CHAT_AI_TIMEOUT)
+        if result is None:
+            return ChatResponse(
+                reply="AI 服务未返回有效内容，请稍后重试。", fallback=True, meta=meta,
+                error="LLM 调用返回空结果（未配置密钥或所有模型均调用失败，详见服务端日志）",
+            )
+        text = re.sub(r"[\x00-\x1f\x7f]", " ", (result.content or "")).strip()[:2000]
+        if not text:
+            return ChatResponse(
+                reply="AI 返回了空内容，请换个问法重试。", fallback=True, meta=meta,
+                error="模型返回内容为空（可能被安全策略拦截或 max_tokens 不足）",
+            )
+        _save_history(session, history, text)
+        return ChatResponse(reply=text, fallback=False, meta=meta)
+    except Exception as exc:
+        logger.warning("[companion.chat] 失败 uid=%s 类型=%s 原因=%s", user_id, type(exc).__name__, exc)
+        return ChatResponse(
+            reply=f"抱歉，AI 回复失败：{_describe_llm_error(exc)}",
+            fallback=True, meta=meta, error=_describe_llm_error(exc),
+        )
+
+
+@router.post("/companion/chat/stream")
+async def companion_chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+    """SSE 流式多轮 AI 对话。
+
+    事件：meta（实际配置，脱敏）→ 若干 delta（文本增量）→ done；出错发 error 事件。
+    """
+    user_id = request.session.get("user_id")
+    sid = payload.session_id.strip()
+    meta = _resolve_chat_config(user_id)
+
+    async def gen():
+        def evt(name: str, data: Dict[str, Any]) -> str:
+            return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+        if not _CHAT_SESSION_RE.match(sid):
+            yield evt("error", {"reason": "会话标识无效，请刷新页面重试。"})
+            return
+        if _chat_rate_limited(user_id):
+            yield evt("error", {"reason": "消息发得太快啦，稍等几秒再继续吧。"})
+            return
+        if not meta["api_key_set"]:
+            yield evt("meta", {"meta": meta})
+            yield evt("error", {
+                "reason": "尚未配置可用的 AI 密钥，且服务器也未设置默认密钥。请到「AI 设置」填写 API Key 后重试。",
+                "detail": "未配置 LLM API Key（用户配置为空且环境变量未设置）", "meta": meta,
+            })
+            return
+
+        now = time.monotonic()
+        _cleanup_chat_sessions(now)
+        session = _get_session(user_id, sid, now)
+        user_msg = _clean_chat_message(payload.message)
+        if not user_msg:
+            yield evt("error", {"reason": "请输入有效内容。"})
+            return
+
+        history = list(session["messages"])
+        history.append({"role": "user", "content": user_msg})
+        yield evt("meta", {"meta": meta})
+
+        pieces: List[str] = []
+        started = time.monotonic()
+        try:
+            stream = get_llm_manager().chat_stream(
+                _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024
+            )
+            async for piece in stream:
+                if time.monotonic() - started > _CHAT_AI_TIMEOUT:
+                    raise asyncio.TimeoutError()
+                if piece:
+                    pieces.append(piece)
+                    yield evt("delta", {"text": piece})
+
+            reply = "".join(pieces).strip()[:2000]
+            if not reply:
+                yield evt("error", {
+                    "reason": "AI 返回了空内容，请换个问法重试。",
+                    "detail": "模型流式返回为空", "meta": meta,
+                })
+                return
+            _save_history(session, history, reply)
+            yield evt("done", {"meta": meta, "length": len(reply)})
+        except Exception as exc:
+            logger.warning("[companion.chat.stream] 失败 uid=%s 类型=%s 原因=%s", user_id, type(exc).__name__, exc)
+            yield evt("error", {
+                "reason": f"AI 回复失败：{_describe_llm_error(exc)}",
+                "detail": _describe_llm_error(exc), "meta": meta,
+            })
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/companion/chat/reset")

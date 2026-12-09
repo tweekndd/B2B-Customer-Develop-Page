@@ -11,6 +11,7 @@
 import asyncio
 import sys
 import os
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -24,6 +25,31 @@ class FakeRequest:
 
     def __init__(self, user_id=1):
         self.session = {"user_id": user_id} if user_id is not None else {}
+
+
+class _FakeChatResult:
+    def __init__(self, content):
+        self.content = content
+
+
+def patch_llm_chat(monkeypatch, responder):
+    """把 companion 的 LLM 调用替换为可控假实现。
+
+    responder(messages, user_id) -> str | None | None（抛异常也可）
+    """
+    class FakeMgr:
+        async def chat(self, messages, user_id=None, **kwargs):
+            out = responder(messages, user_id)
+            if isinstance(out, str):
+                return _FakeChatResult(out)
+            return out
+
+    monkeypatch.setattr(companion, "get_llm_manager", lambda: FakeMgr())
+    # 让配置检查通过（假管理器不读真实配置）
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: {
+        "provider": "glm", "model": "m", "base_url": "", "api_key_set": True,
+        "source": "user", "model_from_user": True,
+    })
 
 
 # ── 纯逻辑 ──
@@ -175,9 +201,9 @@ def test_chat_clean_message():
 
 
 def test_chat_invalid_session_id(monkeypatch):
-    async def fake_generate(*a, **k):
-        return "不该被调用"
-    monkeypatch.setattr(companion, "_chat_generate", fake_generate)
+    def responder(messages, uid):
+        raise AssertionError("会话非法时不应调用 LLM")
+    patch_llm_chat(monkeypatch, responder)
     companion._chat_rl_buckets.clear()
     resp = asyncio.run(companion.companion_chat(
         companion.ChatRequest(session_id="bad id!", message="你好"), FakeRequest(2001)
@@ -189,11 +215,12 @@ def test_chat_invalid_session_id(monkeypatch):
 def test_chat_multi_turn_history(monkeypatch):
     captured = {}
 
-    async def fake_generate(history, uid):
-        captured["history"] = [dict(m) for m in history]
+    def responder(messages, uid):
+        # messages[0] 为 system，其余为历史
+        captured["history"] = [dict(m) for m in messages[1:]]
         return "这是回复"
 
-    monkeypatch.setattr(companion, "_chat_generate", fake_generate)
+    patch_llm_chat(monkeypatch, responder)
     companion._chat_rl_buckets.clear()
     companion._chat_sessions.clear()
 
@@ -220,9 +247,7 @@ def test_chat_multi_turn_history(monkeypatch):
 
 
 def test_chat_history_cap(monkeypatch):
-    async def fake_generate(history, uid):
-        return "ok"
-    monkeypatch.setattr(companion, "_chat_generate", fake_generate)
+    patch_llm_chat(monkeypatch, lambda messages, uid: "ok")
     companion._chat_rl_buckets.clear()
     companion._chat_sessions.clear()
     for i in range(companion._CHAT_MAX_TURNS + 6):
@@ -234,9 +259,7 @@ def test_chat_history_cap(monkeypatch):
 
 
 def test_chat_fallback_when_ai_none(monkeypatch):
-    async def fake_generate(*a, **k):
-        return None
-    monkeypatch.setattr(companion, "_chat_generate", fake_generate)
+    patch_llm_chat(monkeypatch, lambda messages, uid: None)
     companion._chat_rl_buckets.clear()
     resp = asyncio.run(companion.companion_chat(
         companion.ChatRequest(session_id="fb-sess", message="你好"), FakeRequest(2004)
@@ -248,9 +271,7 @@ def test_chat_fallback_when_ai_none(monkeypatch):
 
 
 def test_chat_rate_limit(monkeypatch):
-    async def fake_generate(history, uid):
-        return "ok"
-    monkeypatch.setattr(companion, "_chat_generate", fake_generate)
+    patch_llm_chat(monkeypatch, lambda messages, uid: "ok")
     companion._chat_rl_buckets.clear()
     uid = 2005
     for _ in range(companion._CHAT_RL_MAX):
@@ -266,9 +287,7 @@ def test_chat_rate_limit(monkeypatch):
 
 
 def test_chat_reset(monkeypatch):
-    async def fake_generate(history, uid):
-        return "ok"
-    monkeypatch.setattr(companion, "_chat_generate", fake_generate)
+    patch_llm_chat(monkeypatch, lambda messages, uid: "ok")
     companion._chat_rl_buckets.clear()
     companion._chat_sessions.clear()
     asyncio.run(companion.companion_chat(
@@ -277,3 +296,175 @@ def test_chat_reset(monkeypatch):
     assert "2006:reset-sess" in companion._chat_sessions
     asyncio.run(companion.companion_chat_reset({"session_id": "reset-sess"}, FakeRequest(2006)))
     assert "2006:reset-sess" not in companion._chat_sessions
+
+
+# ── 配置动态读取 / 错误原因 / 流式 ──
+
+def test_resolve_chat_config_explicit(monkeypatch):
+    """对话显式读取用户配置：模型名/接口URL/Key来源必须来自 resolve_config。"""
+    from app.llm.config import LLMConfig
+
+    cfg = LLMConfig(
+        provider="glm", api_key="k123", base_url="https://my.example.com/v1/chat/completions",
+        default_model="glm-4-flash-250414", fallback_models=[],
+    )
+    with patch.object(companion.get_llm_manager().__class__, "resolve_config_for_user", return_value=cfg):
+        meta = companion._resolve_chat_config(7)
+    assert meta["model"] == "glm-4-flash-250414"
+    assert meta["base_url"] == "https://my.example.com/v1"
+    assert meta["api_key_set"] is True
+    assert meta["source"] == "user"
+    assert meta["model_from_user"] is True
+
+
+def test_resolve_chat_config_fallback(monkeypatch):
+    """未配置用户时回退项目默认模型与环境变量 URL。"""
+    from app.llm.config import LLMConfig
+
+    cfg = LLMConfig(provider="glm", api_key="", base_url="", default_model="", fallback_models=[])
+    with patch.object(companion.get_llm_manager().__class__, "resolve_config_for_user", return_value=cfg):
+        meta = companion._resolve_chat_config(None)
+    assert meta["api_key_set"] is False
+    assert meta["source"] == "env"
+    assert meta["model"]  # 有默认模型
+    assert meta["model_from_user"] is False
+
+
+def test_describe_llm_error_mapping():
+    from app.llm import exceptions as e
+    assert "401" in companion._describe_llm_error(e.LLMAuthenticationError("x"))
+    assert "429" in companion._describe_llm_error(e.LLMRateLimitError("x"))
+    assert "5xx" in companion._describe_llm_error(e.LLMModelUnavailableError("x"))
+    assert "超时" in companion._describe_llm_error(e.LLMTimeoutError("x"))
+    assert "网络" in companion._describe_llm_error(e.LLMConnectionError("x"))
+
+
+def test_chat_no_key_returns_detailed_error(monkeypatch):
+    meta = {"provider": "glm", "model": "m", "base_url": "", "api_key_set": False, "source": "env", "model_from_user": False}
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: meta)
+    companion._chat_rl_buckets.clear()
+    resp = asyncio.run(companion.companion_chat(
+        companion.ChatRequest(session_id="nokey", message="hi"), FakeRequest(3001)
+    ))
+    assert resp.fallback is True
+    assert resp.error and "Key" in resp.error
+    assert "AI 设置" in resp.reply
+
+
+def test_chat_success_returns_meta(monkeypatch):
+    meta = {"provider": "glm", "model": "glm-4-flash-250414", "base_url": "https://x/v1", "api_key_set": True, "source": "user", "model_from_user": True}
+    patch_llm_chat(monkeypatch, lambda messages, uid: "你好")
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: meta)
+    companion._chat_rl_buckets.clear()
+    resp = asyncio.run(companion.companion_chat(
+        companion.ChatRequest(session_id="meta-sess", message="hi"), FakeRequest(3002)
+    ))
+    assert resp.fallback is False
+    assert resp.meta == meta
+    assert resp.error is None
+
+
+def test_chat_stream_events(monkeypatch):
+    """流式端点依次发出 meta / delta / done。"""
+    from unittest.mock import patch as _patch
+
+    meta = {"provider": "glm", "model": "glm-4-flash-250414", "base_url": "https://x/v1", "api_key_set": True, "source": "user", "model_from_user": True}
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: meta)
+    companion._chat_rl_buckets.clear()
+
+    async def fake_stream(*a, **k):
+        for p in ["你", "好", "！"]:
+            yield p
+
+    class FakeMgr:
+        def chat_stream(self, *a, **k):
+            return fake_stream()
+
+    class Req:
+        session = {"user_id": 3003}
+
+    async def run():
+        with _patch.object(companion, "get_llm_manager", return_value=FakeMgr()):
+            resp = await companion.companion_chat_stream(
+                companion.ChatRequest(session_id="stream-sess", message="hi"), Req()
+            )
+            chunks = []
+            async for chunk in resp.body_iterator:
+                chunks.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+            return "".join(chunks)
+
+    body = asyncio.run(run())
+    assert "event: meta" in body
+    assert body.count("event: delta") == 3
+    assert "event: done" in body
+    assert "glm-4-flash-250414" in body
+
+
+def test_chat_stream_error_detail(monkeypatch):
+    """流式出错时 error 事件带详细原因。"""
+    from unittest.mock import patch as _patch
+    from app.llm.exceptions import LLMAuthenticationError
+
+    meta = {"provider": "glm", "model": "m", "base_url": "", "api_key_set": True, "source": "user", "model_from_user": True}
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: meta)
+    companion._chat_rl_buckets.clear()
+
+    async def fake_stream(*a, **k):
+        raise LLMAuthenticationError("bad key")
+        yield ""  # make it a generator
+
+    class FakeMgr:
+        def chat_stream(self, *a, **k):
+            return fake_stream()
+
+    class Req:
+        session = {"user_id": 3004}
+
+    async def run():
+        with _patch.object(companion, "get_llm_manager", return_value=FakeMgr()):
+            resp = await companion.companion_chat_stream(
+                companion.ChatRequest(session_id="stream-err", message="hi"), Req()
+            )
+            chunks = []
+            async for chunk in resp.body_iterator:
+                chunks.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+            return "".join(chunks)
+
+    body = asyncio.run(run())
+    assert "event: error" in body
+    assert "401" in body
+
+
+def test_provider_chat_stream_yields_deltas():
+    """Provider 层 chat_stream 正确解析 SSE delta.content（用 httpx MockTransport）。"""
+    import httpx
+    from app.llm.providers.openai_compatible import OpenAICompatibleProvider
+
+    sse = (
+        'data: {"choices":[{"delta":{"content":"你"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"好"}}]}\n\n'
+        'data: [DONE]\n\n'
+    )
+
+    def handler(request):
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleProvider(api_key="k", base_url="https://x/v1", default_model="m")
+    original = provider_module_get_client = None
+    import app.llm.providers.openai_compatible as mod
+    original = mod._get_shared_client
+    mod._get_shared_client = lambda timeout=60: client
+
+    async def run():
+        out = []
+        async for piece in provider.chat_stream([{"role": "user", "content": "hi"}], model="m"):
+            out.append(piece)
+        return out
+
+    try:
+        pieces = asyncio.run(run())
+        assert pieces == ["你", "好"]
+    finally:
+        mod._get_shared_client = original
+        asyncio.run(client.aclose())
