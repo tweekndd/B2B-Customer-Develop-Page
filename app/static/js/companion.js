@@ -289,6 +289,22 @@
             (meta.base_url ? ' @ ' + meta.base_url : '') + '（密钥来源：' + src + '）';
     }
 
+    // 把请求层失败翻译成用户能看懂、能据此行动的原因
+    function describeFetchError(err) {
+        if (err && err.name === 'HttpError') {
+            var s = err.status;
+            var d = err.detail || '';
+            if (s === 401) return '登录状态已失效，请重新登录后再使用 AI 对话。';
+            if (s === 404) return '对话接口不存在（404）：服务器上的程序版本较旧，请让管理员按 deploy.sh 重新部署（git pull 后重建容器），再试一次。';
+            if (s === 429) return '请求太频繁或额度受限（429），请稍等片刻再发送。';
+            if (s >= 500) return '服务器暂时出错（' + s + '），请稍后重试；若持续出现请查看服务日志。';
+            return '请求失败（HTTP ' + s + '）' + (d ? '：' + d : '，请稍后重试。');
+        }
+        if (err && err.name === 'AbortError') return '请求超时或已取消，请重试。';
+        if (err && err.message && err.message.indexOf('流式读取') >= 0) return '当前浏览器不支持流式读取，请升级到较新的浏览器。';
+        return '网络似乎开小差了（无法连接服务器或连接中断），请检查网络后重试。';
+    }
+
     function sendChat() {
         if (!state.chatInput || state.chatSending) return;
         var text = state.chatInput.value.trim();
@@ -328,7 +344,18 @@
 
         fetch(CONFIG.chatStreamEndpoint, opts)
             .then(function (r) {
-                if (!r.ok) throw new Error('HTTP ' + r.status);
+                if (!r.ok) {
+                    // 读取后端返回的错误体（FastAPI 的 {"detail": "..."}），带上状态码
+                    return r.text().then(function (body) {
+                        var detail = '';
+                        try { detail = JSON.parse(body).detail || ''; } catch (e) { detail = String(body || '').slice(0, 160); }
+                        var err = new Error(detail || ('HTTP ' + r.status));
+                        err.name = 'HttpError';
+                        err.status = r.status;
+                        err.detail = detail;
+                        throw err;
+                    });
+                }
                 if (!r.body || !r.body.getReader) throw new Error('浏览器不支持流式读取');
                 var reader = r.body.getReader();
                 var decoder = new TextDecoder('utf-8');
@@ -396,12 +423,10 @@
             .catch(function (err) {
                 clearTimeout(timeout);
                 setChatBusy(false);
-                var msg = (err && err.name === 'AbortError')
-                    ? '请求超时或已取消，请重试。'
-                    : '网络似乎开小差了，请稍后再试。';
+                var msg = describeFetchError(err);
                 if (answerBubble) answerBubble.textContent = msg;
                 if (answerEl) answerEl.classList.add('cc-msg-error');
-                log('对话请求失败：', err && err.name, err && err.message);
+                log('对话请求失败：', err && err.name, err && err.status, err && err.message);
             });
     }
 
