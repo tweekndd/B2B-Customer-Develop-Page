@@ -86,6 +86,152 @@
 }
 @keyframes cb-blink { 50% { opacity: 0; } }
 
+/* ══════════════════════════════════════════════
+   AI 对话对话框
+   ══════════════════════════════════════════════ */
+.companion-chat {
+    width: 340px;
+    max-width: calc(100vw - 32px);
+    height: 440px;
+    max-height: calc(100vh - 130px);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-xl);
+    overflow: hidden;
+    opacity: 0;
+    transform: translateY(12px) scale(.97);
+    transform-origin: bottom right;
+    transition: opacity .25s var(--ease-out), transform .3s var(--ease-spring);
+}
+.companion-chat.show {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+.cc-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 11px;
+    background: var(--accent-50);
+    border-bottom: 1px solid var(--border-color);
+}
+[data-theme="dark"] .cc-head { background: rgba(59,130,246,.1); }
+.cc-avatar {
+    width: 30px; height: 38px;
+    object-fit: contain;
+    object-position: bottom center;
+    image-rendering: pixelated;
+    flex: 0 0 auto;
+}
+.cc-titles { flex: 1; min-width: 0; line-height: 1.3; }
+.cc-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+.cc-sub { font-size: 11px; color: var(--text-muted); }
+.cc-icon-btn {
+    flex: 0 0 auto;
+    width: 26px; height: 26px;
+    display: flex; align-items: center; justify-content: center;
+    border: 0; border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 13px;
+    transition: background .2s, color .2s;
+}
+.cc-icon-btn:hover { background: var(--accent-100); color: var(--accent-700); }
+[data-theme="dark"] .cc-icon-btn:hover { background: rgba(59,130,246,.18); color: var(--accent-300); }
+
+.cc-log {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 12px;
+    background: var(--bg-body);
+    scrollbar-width: thin;
+}
+.cc-msg { display: flex; margin-bottom: 10px; }
+.cc-msg-user { justify-content: flex-end; }
+.cc-msg-bot { justify-content: flex-start; }
+.cc-msg-bubble {
+    max-width: 82%;
+    padding: 9px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-bottom-left-radius: 4px;
+}
+.cc-msg-user .cc-msg-bubble {
+    background: var(--accent-600);
+    color: #fff;
+    border-color: var(--accent-600);
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 4px;
+}
+.cc-msg-error .cc-msg-bubble {
+    border-color: var(--warning);
+    background: var(--warning-bg);
+    color: var(--text-primary);
+}
+.cc-typing { display: flex; gap: 4px; padding: 3px 2px; }
+.cc-typing i {
+    width: 5px; height: 5px; border-radius: 50%;
+    background: var(--accent-400);
+    animation: cp-dot 1s infinite ease-in-out;
+}
+.cc-typing i:nth-child(2) { animation-delay: .15s; }
+.cc-typing i:nth-child(3) { animation-delay: .3s; }
+
+.cc-compose {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 10px;
+    border-top: 1px solid var(--border-color);
+    background: var(--bg-card);
+}
+.cc-input {
+    flex: 1;
+    min-height: 36px;
+    max-height: 96px;
+    resize: none;
+    padding: 8px 11px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    background: var(--bg-body);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius);
+    outline: none;
+    transition: border-color .2s, box-shadow .2s;
+}
+.cc-input::placeholder { color: var(--text-muted); }
+.cc-input:focus {
+    border-color: var(--accent-500);
+    box-shadow: 0 0 0 3px rgba(59,130,246,.15);
+}
+.cc-input:disabled { opacity: .6; }
+.cc-send {
+    flex: 0 0 auto;
+    width: 36px; height: 36px;
+    display: flex; align-items: center; justify-content: center;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--accent-600);
+    color: #fff;
+    font-size: 14px;
+    cursor: pointer;
+    transition: background .2s, transform .15s;
+}
+.cc-send:hover:not(:disabled) { background: var(--accent-700); transform: translateY(-1px); }
+.cc-send:disabled { opacity: .55; cursor: not-allowed; }
+
 /* ── 宠物本体：GIF 像素人物 ──
    素材 240×300（比例 4:5）。容器沿用原 58px 宽度视觉重量，
    高度按 4:5 等比放大到 72px，保证人物完整、不变形。 */

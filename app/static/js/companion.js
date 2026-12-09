@@ -8,7 +8,8 @@
       - 全局最小间隔（默认 6s），高频事件排队合并
       - 同一事件去重（默认 20s 内不重复）
       - 静默时段（默认 23:00-07:00 不弹出）
-      - 用户可点击宠物静音/恢复（localStorage 持久化）
+      - 提示音可在对话框内静音/恢复（localStorage 持久化）
+   5. AI 对话：点击宠物打开对话框，支持多轮对话、Enter 发送、Esc 关闭、新对话。
       - 页面隐藏(document.hidden)时不弹出
       - 气泡 5s 自动收起，可手动关闭
    4. 文案动态：全部来自 AI API，前端不写死话术；请求失败则静默跳过。
@@ -18,6 +19,9 @@
 
     var CONFIG = {
         apiEndpoint: '/api/companion/react',
+        chatEndpoint: '/api/companion/chat',
+        chatResetEndpoint: '/api/companion/chat/reset',
+        sessionKey: 'companionChatSession',
         minGapMs: 6000,          // 两次反馈之间的全局最小间隔
         dedupeMs: 20000,         // 同一事件去重窗口
         showMs: 5200,            // 气泡展示时长
@@ -51,7 +55,16 @@
         sprite: null,            // GIF 人物 <img> 元素
         actionReady: {},         // mood -> 动作 GIF 是否可用（探测结果）
         currentAction: 'idle',   // 当前正在播放的动作
-        actionTimer: null        // 动作回到 idle 的定时器
+        actionTimer: null,       // 动作回到 idle 的定时器
+        // 对话
+        chat: null,              // 对话框 DOM 容器
+        chatLog: null,           // 消息展示区
+        chatInput: null,         // 输入框
+        chatSend: null,          // 发送按钮
+        chatOpen: false,
+        chatSending: false,
+        chatSessionId: '',
+        chatHistory: []          // 本地展示用历史（{role, content}）
     };
 
     function log() {
@@ -78,7 +91,14 @@
         if (badge) badge.innerHTML = state.muted
             ? '<i class="bi bi-volume-mute-fill"></i>'
             : '<i class="bi bi-volume-up-fill"></i>';
-        if (state.pet) state.pet.title = state.muted ? 'AI 伙伴已静音，点击恢复' : 'AI 伙伴在线，点击静音';
+        var ccMute = state.el.querySelector('#ccMute');
+        if (ccMute) {
+            ccMute.innerHTML = state.muted
+                ? '<i class="bi bi-volume-mute-fill"></i>'
+                : '<i class="bi bi-volume-up-fill"></i>';
+            ccMute.title = state.muted ? '提示已静音，点击恢复' : '静音提示';
+        }
+        if (state.pet) state.pet.title = state.muted ? 'AI 伙伴（提示已静音）· 点击对话' : '点击和 AI 伙伴对话';
     }
 
     // ── 静默时段判断 ──
@@ -103,7 +123,21 @@
             '  <button class="cb-close" type="button" aria-label="关闭"><i class="bi bi-x-lg"></i></button>' +
             '  <span class="cb-text"></span>' +
             '</div>' +
-            '<button class="companion-pet" type="button" id="companionPet">' +
+            '<div class="companion-chat" id="companionChat" style="display:none">' +
+            '  <div class="cc-head">' +
+            '    <img class="cc-avatar" src="' + CONFIG.spriteIdle + '" alt="">' +
+            '    <div class="cc-titles"><div class="cc-title">AI 伙伴 · 方大同</div><div class="cc-sub" id="ccStatus">在线 · 有问题尽管问</div></div>' +
+            '    <button class="cc-icon-btn" type="button" id="ccMute" title="静音/恢复提示"><i class="bi bi-volume-up-fill"></i></button>' +
+            '    <button class="cc-icon-btn" type="button" id="ccReset" title="开启新对话"><i class="bi bi-arrow-counterclockwise"></i></button>' +
+            '    <button class="cc-icon-btn" type="button" id="ccClose" title="关闭"><i class="bi bi-x-lg"></i></button>' +
+            '  </div>' +
+            '  <div class="cc-log" id="ccLog" role="log" aria-live="polite"></div>' +
+            '  <form class="cc-compose" id="ccForm">' +
+            '    <textarea class="cc-input" id="ccInput" rows="1" maxlength="2000" placeholder="输入你的问题，Enter 发送…"></textarea>' +
+            '    <button class="cc-send" type="submit" id="ccSend" title="发送"><i class="bi bi-send-fill"></i></button>' +
+            '  </form>' +
+            '</div>' +
+            '<button class="companion-pet" type="button" id="companionPet" title="点击和 AI 伙伴对话">' +
             '  <img class="cp-sprite" id="companionSprite" src="' + CONFIG.spriteIdle + '" alt="AI 伙伴方大同">' +
             '  <span class="companion-mute-badge"></span>' +
             '</button>';
@@ -113,14 +147,16 @@
         state.bubble = wrap.querySelector('#companionBubble');
         state.pet = wrap.querySelector('#companionPet');
         state.sprite = wrap.querySelector('#companionSprite');
+        state.chat = wrap.querySelector('#companionChat');
+        state.chatLog = wrap.querySelector('#ccLog');
+        state.chatInput = wrap.querySelector('#ccInput');
+        state.chatSend = wrap.querySelector('#ccSend');
         probeActions();          // 探测可用动作 GIF
         setStillIfReducedMotion();
+        initChat();
 
-        // 点击宠物：静音/恢复
-        state.pet.addEventListener('click', function () {
-            setMuted(!state.muted);
-            showToast(state.muted ? 'AI 伙伴已静音' : 'AI 伙伴已开启', state.muted ? 'info' : 'success');
-        });
+        // 点击宠物：打开/关闭 AI 对话框（原静音入口移到对话框内的按钮）
+        state.pet.addEventListener('click', toggleChat);
 
         // 点击关闭气泡
         var closeBtn = state.bubble.querySelector('.cb-close');
@@ -136,6 +172,170 @@
         } else {
             build();
         }
+    }
+
+    // ═══════════════════════════════════════════
+    // AI 对话
+    // ═══════════════════════════════════════════
+
+    function genSessionId() {
+        var uuid = (window.crypto && window.crypto.randomUUID)
+            ? window.crypto.randomUUID()
+            : (Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12));
+        return uuid.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || ('s' + Date.now());
+    }
+
+    function initChat() {
+        try {
+            state.chatSessionId = sessionStorage.getItem(CONFIG.sessionKey) || '';
+        } catch (e) { state.chatSessionId = ''; }
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(state.chatSessionId)) {
+            state.chatSessionId = genSessionId();
+            try { sessionStorage.setItem(CONFIG.sessionKey, state.chatSessionId); } catch (e) { /* ignore */ }
+        }
+
+        document.querySelector('#ccClose').addEventListener('click', closeChat);
+        document.querySelector('#ccSend').addEventListener('click', function (e) { e.preventDefault(); sendChat(); });
+        document.querySelector('#ccForm').addEventListener('submit', function (e) { e.preventDefault(); sendChat(); });
+        document.querySelector('#ccMute').addEventListener('click', function () {
+            setMuted(!state.muted);
+            showToast(state.muted ? '提示已静音' : '提示已开启', state.muted ? 'info' : 'success');
+        });
+        document.querySelector('#ccReset').addEventListener('click', resetChat);
+
+        state.chatInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendChat();
+            }
+        });
+        // 输入框高度自适应
+        state.chatInput.addEventListener('input', autoGrowInput);
+
+        // Esc 关闭对话框
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && state.chatOpen) closeChat();
+        });
+
+        appendMessage('assistant', '你好！我是方大同，AI 客户开发系统的智能伙伴。\n关于找客户、查邮箱、写开发信、数据分析等问题，都可以问我～');
+    }
+
+    function autoGrowInput() {
+        var el = state.chatInput;
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = Math.min(el.scrollHeight, 96) + 'px';
+    }
+
+    function toggleChat() {
+        if (state.chatOpen) closeChat(); else openChat();
+    }
+
+    function openChat() {
+        if (!state.chat || state.chatOpen) return;
+        state.chatOpen = true;
+        state.chat.style.display = '';
+        void state.chat.offsetWidth;
+        state.chat.classList.add('show');
+        hideBubble();
+        setTimeout(function () { if (state.chatInput) state.chatInput.focus(); }, 120);
+    }
+
+    function closeChat() {
+        if (!state.chat) return;
+        state.chatOpen = false;
+        state.chat.classList.remove('show');
+        setTimeout(function () {
+            if (!state.chatOpen && state.chat) state.chat.style.display = 'none';
+        }, 220);
+    }
+
+    function appendMessage(role, content, isError) {
+        if (!state.chatLog) return;
+        var row = document.createElement('div');
+        row.className = 'cc-msg ' + (role === 'user' ? 'cc-msg-user' : 'cc-msg-bot') + (isError ? ' cc-msg-error' : '');
+        var bubble = document.createElement('div');
+        bubble.className = 'cc-msg-bubble';
+        bubble.textContent = content || '';
+        row.appendChild(bubble);
+        state.chatLog.appendChild(row);
+        state.chatLog.scrollTop = state.chatLog.scrollHeight;
+        return row;
+    }
+
+    function setChatBusy(busy) {
+        state.chatSending = busy;
+        if (state.chatSend) {
+            state.chatSend.disabled = busy;
+            state.chatSend.innerHTML = busy
+                ? '<span class="spinner-border spinner-border-sm" style="width:12px;height:12px;border-width:2px"></span>'
+                : '<i class="bi bi-send-fill"></i>';
+        }
+        if (state.chatInput) state.chatInput.disabled = busy;
+        var status = document.querySelector('#ccStatus');
+        if (status) status.textContent = busy ? '思考中…' : '在线 · 有问题尽管问';
+    }
+
+    function sendChat() {
+        if (!state.chatInput || state.chatSending) return;
+        var text = state.chatInput.value.trim();
+        if (!text) return;
+
+        appendMessage('user', text);
+        state.chatHistory.push({ role: 'user', content: text });
+        state.chatInput.value = '';
+        autoGrowInput();
+        setChatBusy(true);
+
+        var typing = appendMessage('assistant', '');
+        if (typing) {
+            var bubble = typing.querySelector('.cc-msg-bubble');
+            bubble.innerHTML = '<span class="cc-typing"><i></i><i></i><i></i></span>';
+        }
+
+        var controller = ('AbortController' in window) ? new AbortController() : null;
+        var timeout = setTimeout(function () { if (controller) controller.abort(); }, 16000);
+        var opts = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: state.chatSessionId, message: text })
+        };
+        if (controller) opts.signal = controller.signal;
+
+        fetch(CONFIG.chatEndpoint, opts)
+            .then(function (r) { return r.ok ? r.json() : { reply: '服务暂时不可用，请稍后再试。', fallback: true }; })
+            .then(function (data) {
+                clearTimeout(timeout);
+                setChatBusy(false);
+                if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
+                var reply = (data && data.reply) || '我暂时无法回答，请稍后再试。';
+                appendMessage('assistant', reply, !!data.fallback);
+                state.chatHistory.push({ role: 'assistant', content: reply });
+                if (state.chatInput) state.chatInput.focus();
+            })
+            .catch(function (err) {
+                clearTimeout(timeout);
+                setChatBusy(false);
+                if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
+                appendMessage('assistant', '网络似乎开小差了，请稍后再试。', true);
+                log('对话请求失败：', err && err.name);
+            });
+    }
+
+    function resetChat() {
+        state.chatHistory = [];
+        if (state.chatLog) state.chatLog.innerHTML = '';
+        appendMessage('assistant', '已开启新对话。有什么可以帮你的吗？');
+        var oldSessionId = state.chatSessionId;
+        state.chatSessionId = genSessionId();
+        try { sessionStorage.setItem(CONFIG.sessionKey, state.chatSessionId); } catch (e) { /* ignore */ }
+        // 通知服务端清空旧会话（fire-and-forget，失败不影响前端）
+        fetch(CONFIG.chatResetEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session_id: oldSessionId })
+        }).catch(function () { /* ignore */ });
+        if (state.chatInput) state.chatInput.focus();
     }
 
     // ── 人物动作序列 ──
@@ -336,7 +536,10 @@
     window.AICompanion = {
         emit: emit,
         setMuted: setMuted,
-        isMuted: function () { return state.muted; }
+        isMuted: function () { return state.muted; },
+        openChat: openChat,
+        closeChat: closeChat,
+        toggleChat: toggleChat
     };
     // 简短别名，方便各业务脚本调用
     window.petEmit = emit;
