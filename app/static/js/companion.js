@@ -23,6 +23,11 @@
         chatEndpoint: '/api/companion/chat',
         chatStreamEndpoint: '/api/companion/chat/stream',
         chatResetEndpoint: '/api/companion/chat/reset',
+        // AI 宠物专属 LLM 设置
+        llmConfigEndpoint: '/api/companion/llm/config',
+        llmTestEndpoint: '/api/companion/llm/test',
+        llmProvidersEndpoint: '/api/companion/llm/providers',
+        llmModelsEndpoint: '/api/companion/llm/models',
         sessionKey: 'companionChatSession',
         minGapMs: 6000,          // 两次反馈之间的全局最小间隔
         dedupeMs: 20000,         // 同一事件去重窗口
@@ -66,7 +71,12 @@
         chatOpen: false,
         chatSending: false,
         chatSessionId: '',
-        chatHistory: []          // 本地展示用历史（{role, content}）
+        chatHistory: [],         // 本地展示用历史（{role, content}）
+        // AI 设置页
+        settingsLoaded: false,   // 是否已加载过配置
+        settingsBusy: false,
+        providerCatalog: null,
+        activeTab: 'chat'
     };
 
     function log() {
@@ -133,11 +143,41 @@
             '    <button class="cc-icon-btn" type="button" id="ccReset" title="开启新对话"><i class="bi bi-arrow-counterclockwise"></i></button>' +
             '    <button class="cc-icon-btn" type="button" id="ccClose" title="关闭"><i class="bi bi-x-lg"></i></button>' +
             '  </div>' +
-            '  <div class="cc-log" id="ccLog" role="log" aria-live="polite"></div>' +
-            '  <form class="cc-compose" id="ccForm">' +
-            '    <textarea class="cc-input" id="ccInput" rows="1" maxlength="2000" placeholder="输入你的问题，Enter 发送…"></textarea>' +
-            '    <button class="cc-send" type="submit" id="ccSend" title="发送"><i class="bi bi-send-fill"></i></button>' +
-            '  </form>' +
+            '  <div class="cc-tabs" role="tablist">' +
+            '    <button class="cc-tab is-active" type="button" data-tab="chat" role="tab"><i class="bi bi-chat-dots-fill"></i><span>对话</span></button>' +
+            '    <button class="cc-tab" type="button" data-tab="settings" role="tab"><i class="bi bi-sliders2"></i><span>AI 设置</span></button>' +
+            '  </div>' +
+            '  <div class="cc-panels">' +
+            '    <div class="cc-panel cc-panel-chat" data-panel="chat">' +
+            '      <div class="cc-log" id="ccLog" role="log" aria-live="polite"></div>' +
+            '      <form class="cc-compose" id="ccForm">' +
+            '        <textarea class="cc-input" id="ccInput" rows="1" maxlength="2000" placeholder="输入你的问题，Enter 发送…"></textarea>' +
+            '        <button class="cc-send" type="submit" id="ccSend" title="发送"><i class="bi bi-send-fill"></i></button>' +
+            '      </form>' +
+            '    </div>' +
+            '    <div class="cc-panel cc-panel-settings" data-panel="settings" hidden>' +
+            '      <div class="cc-set">' +
+            '        <div class="cc-set-intro"><i class="bi bi-info-circle"></i> 宠物对话使用独立配置，不影响系统其他 AI 功能；未配置时回退系统默认。</div>' +
+            '        <label class="cc-set-label" for="ccsProvider">服务商</label>' +
+            '        <select class="cc-set-input" id="ccsProvider"></select>' +
+            '        <label class="cc-set-label" for="ccsBaseUrl">Base URL</label>' +
+            '        <input class="cc-set-input" id="ccsBaseUrl" type="text" spellcheck="false" placeholder="https://api.openai.com/v1">' +
+            '        <label class="cc-set-label" for="ccsApiKey">API Key</label>' +
+            '        <div class="cc-set-keyrow">' +
+            '          <input class="cc-set-input" id="ccsApiKey" type="password" spellcheck="false" autocomplete="off" placeholder="sk-…（留空则不修改已保存的 Key）">' +
+            '          <button class="cc-set-eye" type="button" id="ccsToggleKey" title="显示/隐藏"><i class="bi bi-eye"></i></button>' +
+            '        </div>' +
+            '        <label class="cc-set-label" for="ccsModel">模型名</label>' +
+            '        <input class="cc-set-input" id="ccsModel" type="text" spellcheck="false" placeholder="gpt-4o-mini">' +
+            '        <div class="cc-set-actions">' +
+            '          <button class="cc-btn cc-btn-ghost" type="button" id="ccsTest"><i class="bi bi-plug"></i> 测试连接</button>' +
+            '          <button class="cc-btn cc-btn-primary" type="button" id="ccsSave"><i class="bi bi-check2"></i> 保存</button>' +
+            '        </div>' +
+            '        <button class="cc-btn-link" type="button" id="ccsReset">清除宠物专属设置，回退系统默认</button>' +
+            '        <div class="cc-set-status" id="ccsStatus"></div>' +
+            '      </div>' +
+            '    </div>' +
+            '  </div>' +
             '</div>' +
             '<button class="companion-pet" type="button" id="companionPet" title="点击和 AI 伙伴对话">' +
             '  <img class="cp-sprite" id="companionSprite" src="' + CONFIG.spriteIdle + '" alt="AI 伙伴方大同">' +
@@ -204,6 +244,12 @@
             showToast(state.muted ? '提示已静音' : '提示已开启', state.muted ? 'info' : 'success');
         });
         document.querySelector('#ccReset').addEventListener('click', resetChat);
+
+        // ── 页签：对话 / AI 设置 ──
+        state.chat.querySelectorAll('.cc-tab').forEach(function (tab) {
+            tab.addEventListener('click', function () { switchTab(tab.getAttribute('data-tab')); });
+        });
+        bindSettings();
 
         state.chatInput.addEventListener('keydown', function (e) {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -281,12 +327,256 @@
     function setChatStatus(meta) {
         var status = document.querySelector('#ccStatus');
         if (!status || !meta) return;
-        var src = meta.source === 'user' ? '你的配置' : '系统默认';
+        var src = meta.scope === 'companion' ? '宠物专属' : (meta.source === 'user' ? '你的配置' : '系统默认');
         var model = meta.model || '';
         var extra = meta.api_key_set ? '' : ' · 未配置密钥';
         status.textContent = '在线 · ' + src + ' / ' + model + extra;
         status.title = '本次对话使用：' + (meta.provider || '') + ' / ' + model +
             (meta.base_url ? ' @ ' + meta.base_url : '') + '（密钥来源：' + src + '）';
+    }
+
+    // ═══════════════════════════════════════════
+    // AI 设置页（宠物专属 LLM 配置，独立于主系统）
+    // ═══════════════════════════════════════════
+
+    function $id(id) { return document.querySelector(id); }
+
+    function fetchJson(url, opts) {
+        return fetch(url, opts).then(function (r) {
+            return r.text().then(function (body) {
+                var data = null;
+                try { data = body ? JSON.parse(body) : null; } catch (e) { data = null; }
+                if (!r.ok) {
+                    var err = new Error((data && data.detail) || ('HTTP ' + r.status));
+                    err.name = 'HttpError';
+                    err.status = r.status;
+                    err.detail = (data && data.detail) || '';
+                    throw err;
+                }
+                return data || {};
+            });
+        });
+    }
+
+    function switchTab(name) {
+        if (!state.chat) return;
+        state.activeTab = name;
+        state.chat.querySelectorAll('.cc-tab').forEach(function (tab) {
+            tab.classList.toggle('is-active', tab.getAttribute('data-tab') === name);
+        });
+        state.chat.querySelectorAll('.cc-panel').forEach(function (panel) {
+            panel.hidden = panel.getAttribute('data-panel') !== name;
+        });
+        if (name === 'settings') {
+            if (!state.settingsLoaded) loadSettings();
+            else updateSettingsStatusText();
+        } else {
+            setTimeout(function () { if (state.chatInput) state.chatInput.focus(); }, 80);
+        }
+    }
+
+    function bindSettings() {
+        var toggle = $id('#ccsToggleKey');
+        if (toggle) toggle.addEventListener('click', function () {
+            var input = $id('#ccsApiKey');
+            if (!input) return;
+            var show = input.type === 'password';
+            input.type = show ? 'text' : 'password';
+            toggle.innerHTML = show ? '<i class="bi bi-eye-slash"></i>' : '<i class="bi bi-eye"></i>';
+        });
+        var prov = $id('#ccsProvider');
+        if (prov) prov.addEventListener('change', onProviderChange);
+        ['#ccsBaseUrl', '#ccsModel'].forEach(function (sel) {
+            var el = $id(sel);
+            if (el) el.addEventListener('input', function () { el.dataset.auto = ''; });
+        });
+        var save = $id('#ccsSave');
+        if (save) save.addEventListener('click', saveSettings);
+        var test = $id('#ccsTest');
+        if (test) test.addEventListener('click', testSettings);
+        var reset = $id('#ccsReset');
+        if (reset) reset.addEventListener('click', resetSettings);
+    }
+
+    function setSettingsStatus(text, kind) {
+        var el = $id('#ccsStatus');
+        if (!el) return;
+        el.textContent = text || '';
+        el.className = 'cc-set-status' + (kind ? ' is-' + kind : '');
+    }
+
+    function setSettingsBusy(busy) {
+        state.settingsBusy = busy;
+        ['#ccsSave', '#ccsTest', '#ccsReset'].forEach(function (sel) {
+            var btn = $id(sel);
+            if (btn) btn.disabled = busy;
+        });
+    }
+
+    function renderProviderOptions() {
+        var sel = $id('#ccsProvider');
+        if (!sel) return;
+        var list = state.providerCatalog || [];
+        var html = '';
+        list.forEach(function (p) {
+            if (!p || !p.id) return;
+            html += '<option value="' + p.id + '">' + (p.name || p.id) + '</option>';
+        });
+        sel.innerHTML = html || '<option value="openai">OpenAI</option>';
+    }
+
+    function onProviderChange() {
+        var sel = $id('#ccsProvider');
+        var baseUrl = $id('#ccsBaseUrl');
+        var model = $id('#ccsModel');
+        if (!sel) return;
+        var item = (state.providerCatalog || []).filter(function (p) { return p.id === sel.value; })[0];
+        if (!item) return;
+        if (baseUrl && (!baseUrl.value.trim() || baseUrl.dataset.auto === '1')) {
+            baseUrl.value = item.base_url || '';
+            baseUrl.dataset.auto = '1';
+        }
+        if (model && (!model.value.trim() || model.dataset.auto === '1')) {
+            model.value = item.default_model || (item.models && item.models[0]) || '';
+            model.dataset.auto = '1';
+        }
+    }
+
+    function updateSettingsStatusText(effective) {
+        effective = effective || state.lastEffective;
+        if (!effective) return;
+        var src = effective.scope === 'companion' ? '宠物专属' :
+            (effective.source === 'user' ? '用户主配置' : '系统默认');
+        setSettingsStatus('当前生效：' + src + ' · ' + (effective.provider || '') + ' / ' +
+            (effective.model || '') + (effective.api_key_set ? '' : ' · 未配置密钥'),
+            effective.api_key_set ? 'info' : 'warn');
+    }
+
+    function loadSettings() {
+        setSettingsStatus('加载中…', 'info');
+        var providersReq = state.providerCatalog
+            ? Promise.resolve()
+            : fetchJson(CONFIG.llmProvidersEndpoint).then(function (data) {
+                state.providerCatalog = (data && data.providers) || [];
+            });
+        Promise.all([providersReq, fetchJson(CONFIG.llmConfigEndpoint)])
+            .then(function (res) {
+                var data = res[1] || {};
+                var cfg = data.config || {};
+                var defaults = data.defaults || {};
+                renderProviderOptions();
+                var sel = $id('#ccsProvider');
+                if (sel) {
+                    sel.value = cfg.provider || defaults.provider || 'openai';
+                    if (!sel.value) sel.selectedIndex = 0;
+                }
+                var baseUrl = $id('#ccsBaseUrl');
+                var model = $id('#ccsModel');
+                var key = $id('#ccsApiKey');
+                if (baseUrl) { baseUrl.value = cfg.base_url || ''; baseUrl.dataset.auto = ''; baseUrl.placeholder = defaults.base_url || 'https://api.openai.com/v1'; }
+                if (model) { model.value = cfg.default_model || ''; model.dataset.auto = ''; model.placeholder = defaults.model || 'gpt-4o-mini'; }
+                if (key) {
+                    key.value = '';
+                    key.placeholder = cfg.api_key_set
+                        ? '已保存（' + (cfg.api_key || '••••') + '），留空则不修改'
+                        : 'sk-…（必填）';
+                }
+                state.settingsLoaded = true;
+                state.lastEffective = data.effective || null;
+                updateSettingsStatusText(data.effective);
+                if (data.effective) setChatStatus(data.effective);
+            })
+            .catch(function (err) {
+                state.settingsLoaded = false;
+                setSettingsStatus(describeFetchError(err), 'error');
+            });
+    }
+
+    function collectSettingsBody() {
+        var body = {
+            provider: (($id('#ccsProvider') || {}).value || '').trim(),
+            base_url: (($id('#ccsBaseUrl') || {}).value || '').trim(),
+            model: (($id('#ccsModel') || {}).value || '').trim()
+        };
+        var keyEl = $id('#ccsApiKey');
+        var key = keyEl ? keyEl.value.trim() : '';
+        if (key) body.api_key = key;
+        return body;
+    }
+
+    function applySettingsData(data) {
+        if (!data) return;
+        var cfg = data.config || {};
+        var key = $id('#ccsApiKey');
+        if (key) {
+            key.value = '';
+            key.placeholder = cfg.api_key_set
+                ? '已保存（' + (cfg.api_key || '••••') + '），留空则不修改'
+                : 'sk-…（必填）';
+        }
+        state.lastEffective = data.effective || state.lastEffective;
+        if (data.effective) {
+            setChatStatus(data.effective);
+            updateSettingsStatusText(data.effective);
+        }
+    }
+
+    function saveSettings() {
+        if (state.settingsBusy) return;
+        setSettingsBusy(true);
+        setSettingsStatus('保存中…', 'info');
+        fetchJson(CONFIG.llmConfigEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(collectSettingsBody())
+        }).then(function (data) {
+            setSettingsBusy(false);
+            state.settingsLoaded = true;
+            applySettingsData(data);
+            if (typeof showToast === 'function') showToast('AI 宠物设置已保存', 'success');
+        }).catch(function (err) {
+            setSettingsBusy(false);
+            setSettingsStatus(describeFetchError(err), 'error');
+        });
+    }
+
+    function testSettings() {
+        if (state.settingsBusy) return;
+        setSettingsBusy(true);
+        setSettingsStatus('测试连接中…', 'info');
+        fetchJson(CONFIG.llmTestEndpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(collectSettingsBody())
+        }).then(function (data) {
+            setSettingsBusy(false);
+            if (data && data.success) setSettingsStatus('✓ ' + (data.message || '连接成功'), 'ok');
+            else setSettingsStatus((data && data.message) || '连接失败，请检查参数', 'error');
+        }).catch(function (err) {
+            setSettingsBusy(false);
+            setSettingsStatus(describeFetchError(err), 'error');
+        });
+    }
+
+    function resetSettings() {
+        if (state.settingsBusy) return;
+        if (!window.confirm('确定清除宠物专属设置，回退到系统默认吗？')) return;
+        setSettingsBusy(true);
+        setSettingsStatus('清除中…', 'info');
+        fetchJson(CONFIG.llmConfigEndpoint, { method: 'DELETE', credentials: 'same-origin' })
+            .then(function (data) {
+                setSettingsBusy(false);
+                applySettingsData(data);
+                state.settingsLoaded = false;
+                loadSettings();
+                if (typeof showToast === 'function') showToast((data && data.message) || '已回退系统默认', 'info');
+            })
+            .catch(function (err) {
+                setSettingsBusy(false);
+                setSettingsStatus(describeFetchError(err), 'error');
+            });
     }
 
     // 把请求层失败翻译成用户能看懂、能据此行动的原因

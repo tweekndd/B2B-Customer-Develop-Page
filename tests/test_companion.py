@@ -9,6 +9,7 @@
 - AI 对话：会话历史累积、单条清洗、会话 ID 校验、限流、重置、失败兜底
 """
 import asyncio
+import json
 import sys
 import os
 from unittest.mock import patch
@@ -308,6 +309,8 @@ def test_resolve_chat_config_explicit(monkeypatch):
         provider="glm", api_key="k123", base_url="https://my.example.com/v1/chat/completions",
         default_model="glm-4-flash-250414", fallback_models=[],
     )
+    # 隔离 DB：本用例只验证主配置读取，不碰宠物专属配置表
+    monkeypatch.setattr(companion, "_companion_llm_override", lambda uid, db=None: None)
     with patch.object(companion.get_llm_manager().__class__, "resolve_config_for_user", return_value=cfg):
         meta = companion._resolve_chat_config(7)
     assert meta["model"] == "glm-4-flash-250414"
@@ -529,3 +532,141 @@ def test_chat_stream_idle_timeout_only_triggers_on_real_silence(monkeypatch):
     assert "event: error" in body2, "长时间沉默应触发超时"
     assert "超时" in body2
     assert "不该出现" not in body2
+
+
+# ── AI 宠物专属 LLM 设置（独立于主系统） ──
+
+class _DbUser:
+    def __init__(self, uid=1):
+        self.id = uid
+
+
+def _make_mem_db():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine)()
+    return db, engine
+
+
+def test_companion_llm_config_defaults_openai(monkeypatch):
+    """未配置时默认值遵循 OpenAI 格式；查询不应创建任何行。"""
+    from app.llm.config import LLMConfig
+
+    db, engine = _make_mem_db()
+    try:
+        # 生效回退走主配置解析，隔离真实 DB
+        monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid, db=None: {
+            "provider": "glm", "model": "glm-4.7-flash", "base_url": "",
+            "api_key_set": False, "source": "env", "scope": "env", "model_from_user": False,
+        })
+        data = companion.get_companion_llm_config(db=db, user=_DbUser(1))
+        assert data["defaults"] == {"provider": "openai", "base_url": "https://api.openai.com/v1", "model": "gpt-4o-mini"}
+        assert data["config"]["configured"] is False
+        assert data["independent"] is True
+        # 未保存前不应存在 companion_llm 行
+        from app.services import user_config as uc
+        assert uc.get_user_api_config(db, 1, "companion_llm") is None
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_companion_llm_save_is_independent_and_masked(monkeypatch):
+    """保存写入 companion_llm，独立于主 llm；返回脱敏；删除后回退。"""
+    from app.services import user_config as uc
+
+    db, engine = _make_mem_db()
+    try:
+        monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid, db=None: {
+            "provider": "openai", "model": "gpt-4o-mini", "base_url": "https://api.openai.com/v1",
+            "api_key_set": True, "source": "user", "scope": "companion", "model_from_user": True,
+        })
+        req = companion.CompanionLLMConfigRequest(
+            provider="openai", base_url="https://api.openai.com/v1",
+            api_key="sk-secret-123456", model="gpt-4o-mini",
+        )
+        res = companion.save_companion_llm_config(req, db=db, user=_DbUser(1))
+        assert res["config"]["api_key_set"] is True
+        assert "sk-secret-123456" not in json.dumps(res, ensure_ascii=False)  # 不返回明文
+
+        row = uc.get_user_api_config(db, 1, "companion_llm")
+        assert row is not None
+        assert row.default_model == "gpt-4o-mini"
+        assert uc.decrypt_secret(row.api_key) == "sk-secret-123456"
+        # 主系统 LLM 配置不受影响
+        assert uc.get_user_api_config(db, 1, "llm") is None
+
+        # 留空 Key 再保存：保留已存密钥
+        req2 = companion.CompanionLLMConfigRequest(
+            provider="openai", base_url="https://api.openai.com/v1", api_key="", model="gpt-4o",
+        )
+        res2 = companion.save_companion_llm_config(req2, db=db, user=_DbUser(1))
+        assert res2["config"]["default_model"] == "gpt-4o"
+        row = uc.get_user_api_config(db, 1, "companion_llm")
+        assert uc.decrypt_secret(row.api_key) == "sk-secret-123456"
+
+        res3 = companion.delete_companion_llm_config(db=db, user=_DbUser(1))
+        assert res3["config"]["configured"] is False
+        assert uc.get_user_api_config(db, 1, "companion_llm") is None
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_companion_llm_override_reads_pet_row():
+    """_companion_llm_override 从 companion_llm 行解析出完整配置。"""
+    from app.services import user_config as uc
+
+    db, engine = _make_mem_db()
+    try:
+        uc.set_user_api_config(
+            db, 2, "companion_llm",
+            api_key="sk-pet", base_url="https://api.openai.com/v1",
+            provider="openai", default_model="gpt-4o-mini", enabled=True,
+        )
+        cfg = companion._companion_llm_override(2, db=db)
+        assert cfg is not None
+        assert cfg.api_key == "sk-pet"
+        assert cfg.provider == "openai"
+        assert cfg.default_model == "gpt-4o-mini"
+        # 无行 / 无 user_id 时返回 None
+        assert companion._companion_llm_override(999, db=db) is None
+        assert companion._companion_llm_override(None) is None
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def test_chat_passes_companion_config_to_manager(monkeypatch):
+    """scope=companion 时，对话必须把宠物配置显式传给 LLM 管理器。"""
+    from app.llm.config import LLMConfig
+
+    pet_cfg = LLMConfig(
+        provider="openai", api_key="sk-pet", base_url="https://api.openai.com/v1",
+        default_model="gpt-4o-mini", fallback_models=[],
+    )
+    captured = {}
+
+    class FakeMgr:
+        async def chat(self, messages, user_id=None, **kwargs):
+            captured["config"] = kwargs.get("config")
+            return _FakeChatResult("你好")
+
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: {
+        "provider": "openai", "model": "gpt-4o-mini", "base_url": "https://api.openai.com/v1",
+        "api_key_set": True, "source": "user", "scope": "companion", "model_from_user": True,
+    })
+    monkeypatch.setattr(companion, "_companion_llm_override", lambda uid, db=None: pet_cfg)
+    monkeypatch.setattr(companion, "get_llm_manager", lambda: FakeMgr())
+    companion._chat_rl_buckets.clear()
+
+    resp = asyncio.run(companion.companion_chat(
+        companion.ChatRequest(session_id="pet-cfg", message="hi"), FakeRequest(4010)
+    ))
+    assert resp.fallback is False
+    assert captured["config"] is pet_cfg
+    assert captured["config"].default_model == "gpt-4o-mini"

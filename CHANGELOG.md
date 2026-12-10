@@ -41,6 +41,15 @@
 
 **超时放宽（免费模型适配）**：此前对话 12 秒整体超时对免费/限速模型过苛（首字慢 + 逐字输出很容易累计触顶），现调整为——① 总时长硬上限从 12s 提升到 **180s**（环境变量 `COMPANION_CHAT_TIMEOUT` 可覆盖），非流式 `wait_for` 与流式兜底共用；② 流式改「空闲超时」判定：距离上一段增量超过 **60s**（默认取 `max(60, 总超时/2)`，环境变量 `COMPANION_CHAT_IDLE_TIMEOUT` 可覆盖）才判超时，慢模型只要在持续吐字就不会被误杀；③ 前端 `AbortController` 从 20s 提升到 200s，避免先于后端掐断；④ 超时文案区分「连续无新内容」与「总时长触顶」，并提示可到「AI 设置」换更快模型。底层 provider httpx 超时仍为 120s（每次读取间隔），持续输出不受影响。
 
+### ⚙️ AI 宠物专属 LLM 设置（独立于主系统）
+
+- **双页签对话框**：点击宠物后，对话框顶部新增「对话 / AI 设置」两个页签；「对话」保持原有流式聊天，切到「AI 设置」即可配置宠物专用模型，关闭再开仍记住上次页签内容与已保存配置。
+- **独立配置存储** `app/api/companion.py`：宠物配置写入 `user_api_config` 表的 `service='companion_llm'`，与主系统 `service='llm'` 完全隔离——改宠物模型不会影响客户分析、开发信等主流程 AI。未配置时按「用户主 LLM 配置 → 环境变量」回退，行为向后兼容。
+- **OpenAI 格式默认值**：表单字段为「服务商 / Base URL / API Key / 模型名」，默认按 OpenAI 格式预置（provider=`openai`、`https://api.openai.com/v1`、`gpt-4o-mini`），切换服务商时自动填充对应默认 URL 与模型，用户也可手填任意 OpenAI 兼容端点。
+- **新增接口**：`GET/POST/DELETE /api/companion/llm/config`（读取脱敏配置 / 保存 / 清除回退）、`POST /api/companion/llm/test`（连通性测试）、`GET /api/companion/llm/providers`（服务商目录）、`POST /api/companion/llm/models`（拉取可用模型）。Key 沿用 Fernet 加密存储，接口只返回掩码；保存时 Key 留空表示不修改已存值。
+- **对话链路接入**：`LLMManager.chat/chat_stream` 新增可选 `config` 参数，宠物对话在 `scope=companion` 时显式传入专属配置；状态栏显示「宠物专属 / 你的配置 / 系统默认」及实际模型。
+- **前端**：`companion.js` 新增页签切换、设置加载/保存/测试/清除、Key 显示切换、服务商联动默认值；`companion.css` 新增页签与表单样式，亮/暗自适应。
+
 **部署提醒**：线上若返回 `/api/companion/chat/stream` 404 `{"detail":"Not Found"}`，说明服务器仍是旧代码（新路由随本版本加入），需在服务器执行 `bash deploy.sh update`（内部 `git pull` + `docker compose build --pull` + `up -d --force-recreate`）重新部署后才会生效。
 
 ## v6.5 全行业通用化（2026-10-29）

@@ -65,9 +65,13 @@ class LLMManager:
         model: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
+        config: Optional[LLMConfig] = None,
     ) -> Optional[LLMChatResult]:
-        """统一对话入口：解析配置 → Provider → Router 自动 Fallback"""
-        config = resolve_config(user_id)
+        """统一对话入口：解析配置 → Provider → Router 自动 Fallback。
+
+        config 显式传入时（如 AI 宠物专属配置）优先使用，否则按 user_id 解析。
+        """
+        config = config or resolve_config(user_id)
         if not config.api_key:
             logger.warning("未配置 LLM API Key（GLM_API_KEY / DEEPSEEK_API_KEY / 用户配置），跳过调用")
             return None
@@ -99,9 +103,13 @@ class LLMManager:
         model: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
+        config: Optional[LLMConfig] = None,
     ) -> AsyncGenerator[str, None]:
-        """流式对话：与 chat() 共用同一份配置解析（用户优先 → 环境变量回退）。"""
-        config = resolve_config(user_id)
+        """流式对话：与 chat() 共用同一份配置解析（用户优先 → 环境变量回退）。
+
+        config 显式传入时优先使用（AI 宠物专属配置），否则按 user_id 解析。
+        """
+        config = config or resolve_config(user_id)
         if not config.api_key:
             raise ValueError("未配置 LLM API Key（用户设置或环境变量 GLM_API_KEY 均未配置）")
         provider = self.get_provider(config)

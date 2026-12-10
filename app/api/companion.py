@@ -20,13 +20,18 @@ import time
 from collections import deque
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.auth import require_user
+from app.database import get_db
 from app.llm.manager import get_llm_manager
+from app.llm.config import LLMConfig, resolve_config
 from app.llm import exceptions as llm_exc
 from app.llm.registry import normalize_base_url, safe_url_display
+from app.services import user_config as uc
 
 logger = logging.getLogger("companion")
 
@@ -59,6 +64,16 @@ _rl_buckets: Dict[str, deque] = {}
 
 # ── 单请求 AI 调用超时（LLM Router 自身可能重试 + 降级，这里统一兜底）──
 _AI_TIMEOUT = 6.0
+
+# ── AI 宠物专属 LLM 配置：独立于主系统 LLM（service='llm'），存在 user_api_config 同表 ──
+# 未配置时回退「用户主 LLM 配置 → 环境变量」，保证行为向后兼容。
+_COMPANION_LLM_SERVICE = "companion_llm"
+# 未配置时的 OpenAI 格式默认值（前端表单也以此作为占位提示）
+COMPANION_LLM_DEFAULTS = {
+    "provider": "openai",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+}
 
 
 class ReactRequest(BaseModel):
@@ -299,27 +314,84 @@ def _cleanup_chat_sessions(now: float) -> None:
         _chat_sessions.pop(k, None)
 
 
-def _resolve_chat_config(user_id: Optional[int]) -> Dict[str, Any]:
+def _companion_llm_override(user_id: Optional[int], db: Optional[Session] = None) -> Optional[LLMConfig]:
+    """读取「AI 宠物专属」LLM 配置（service='companion_llm'）。
+
+    独立于用户主 LLM 配置：未配置、未启用或解密失败时返回 None，由调用方回退。
+    传入 db 时复用该会话（设置接口使用），否则临时开一个短会话。
+    任何 DB 异常都安全回退，不影响主流程。
+    """
+    if not user_id:
+        return None
+    own_session = db is None
+    session = db
+    try:
+        if own_session:
+            from app.database import SessionLocal
+
+            session = SessionLocal()
+        try:
+            row = uc.get_user_api_config(session, user_id, _COMPANION_LLM_SERVICE)
+            if row is None or not row.api_key or row.enabled == 0:
+                return None
+            api_key = uc.decrypt_secret(row.api_key)
+            if not api_key:
+                return None
+            fallback_models: List[str] = []
+            if row.fallback_models:
+                try:
+                    parsed = json.loads(row.fallback_models)
+                    if isinstance(parsed, list):
+                        fallback_models = [m for m in parsed if isinstance(m, str) and m.strip()]
+                except (ValueError, TypeError):
+                    fallback_models = []
+            return LLMConfig(
+                provider=(row.provider or COMPANION_LLM_DEFAULTS["provider"]).strip()
+                or COMPANION_LLM_DEFAULTS["provider"],
+                api_key=api_key,
+                base_url=(row.base_url or "").strip(),
+                default_model=(row.default_model or "").strip(),
+                fallback_models=fallback_models,
+            )
+        finally:
+            if own_session and session is not None:
+                session.close()
+    except Exception:  # noqa: BLE001 - 读配置失败不应影响对话
+        logger.debug("[companion] 读取宠物专属 LLM 配置失败，回退默认", exc_info=True)
+        return None
+
+
+def _resolve_chat_config(user_id: Optional[int], db: Optional[Session] = None) -> Dict[str, Any]:
     """显式解析本次对话实际使用的配置。
 
-    动态读取用户配置（模型名 / 接口 URL / Key），未配置时走项目既有默认（环境变量）。
+    优先级：宠物专属配置（companion_llm）→ 用户主 LLM 配置 → 环境变量默认。
     返回的 meta 绝不包含明文 Key，只给出布尔标志与来源，便于前端展示「用的是谁的配置」。
     """
-    manager = get_llm_manager()
-    cfg = manager.resolve_config_for_user(user_id)
-    provider = (cfg.provider or "glm").strip() or "glm"
+    scope = "companion"
+    cfg = _companion_llm_override(user_id, db=db)
+    if cfg is None:
+        scope = "user"
+        cfg = get_llm_manager().resolve_config_for_user(user_id)
+        if not (user_id and cfg.api_key):
+            scope = "env"
+
+    provider = (cfg.provider or COMPANION_LLM_DEFAULTS["provider"]).strip() or COMPANION_LLM_DEFAULTS["provider"]
     model = (cfg.default_model or "").strip()
-    # 与 manager.get_provider → GLMProvider 的默认值保持一致（未配置模型时的既有默认）
+    # 主配置未填模型时沿用项目既有默认（GLM）；宠物专属配置则回落 OpenAI 默认模型
     if not model:
-        from app.llm.config import GLM_DEFAULT_MODEL
-        model = GLM_DEFAULT_MODEL
+        if scope == "companion":
+            model = COMPANION_LLM_DEFAULTS["model"]
+        else:
+            from app.llm.config import GLM_DEFAULT_MODEL
+            model = GLM_DEFAULT_MODEL
     root_url = normalize_base_url(cfg.base_url, provider)
     return {
         "provider": provider,
         "model": model,
         "base_url": safe_url_display(root_url) if root_url else "",
         "api_key_set": bool(cfg.api_key),
-        "source": "user" if user_id and cfg.api_key else "env",
+        "source": "user" if scope != "env" else "env",
+        "scope": scope,  # companion=宠物专属 / user=用户主配置 / env=系统默认
         "model_from_user": bool(user_id and cfg.api_key and cfg.default_model),
     }
 
@@ -398,9 +470,13 @@ async def companion_chat(payload: ChatRequest, request: Request) -> ChatResponse
     history = list(session["messages"])
     history.append({"role": "user", "content": user_msg})
 
+    # 仅在确实配置了宠物专属配置时显式传入，其余情况保持原有解析链路（测试可 patch meta 绕过）
+    cfg = _companion_llm_override(user_id) if meta.get("scope") == "companion" else None
+
     try:
         call = get_llm_manager().chat(
-            _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024
+            _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024,
+            config=cfg,
         )
         result = await asyncio.wait_for(call, timeout=_CHAT_AI_TIMEOUT)
         if result is None:
@@ -467,9 +543,11 @@ async def companion_chat_stream(payload: ChatRequest, request: Request) -> Strea
         pieces: List[str] = []
         started = time.monotonic()
         last_piece_at = started
+        cfg = _companion_llm_override(user_id) if meta.get("scope") == "companion" else None
         try:
             stream = get_llm_manager().chat_stream(
-                _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024
+                _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024,
+                config=cfg,
             )
             # 空闲超时模型：只要还在持续吐字就一直等，只有「长时间没有任何新内容」
             # 或「总时长触顶」才判超时。免费模型首字慢、逐字吐的节奏都能正常完成。
@@ -521,3 +599,177 @@ async def companion_chat_reset(payload: dict, request: Request) -> dict:
     if _CHAT_SESSION_RE.match(sid):
         _chat_sessions.pop(f"{user_id or 'anon'}:{sid}", None)
     return {"ok": True}
+
+
+# ═══════════════════════════════════════════
+# AI 宠物专属 LLM 设置（独立于主系统 LLM 配置）
+# ═══════════════════════════════════════════
+
+class CompanionLLMConfigRequest(BaseModel):
+    provider: Optional[str] = Field(default=None, max_length=50, description="provider id，默认 openai")
+    base_url: Optional[str] = Field(default=None, max_length=500, description="接口根地址，如 https://api.openai.com/v1")
+    api_key: Optional[str] = Field(default=None, max_length=4000, description="API Key（留空表示不修改已保存值）")
+    model: Optional[str] = Field(default=None, max_length=100, description="模型名，如 gpt-4o-mini")
+
+
+class CompanionLLMTestRequest(BaseModel):
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    model: Optional[str] = None
+
+
+def _companion_config_payload(db: Session, user_id: int) -> Dict[str, Any]:
+    """返回宠物专属配置（脱敏）+ 生效来源 + OpenAI 格式默认值。"""
+    row = uc.get_user_api_config(db, user_id, _COMPANION_LLM_SERVICE)
+    payload = uc.build_config_payload(row) if row else {
+        "service": _COMPANION_LLM_SERVICE,
+        "provider": None,
+        "api_key": "",
+        "api_key_set": False,
+        "base_url": None,
+        "default_model": None,
+        "fallback_models": [],
+        "enabled": False,
+        "configured": False,
+        "updated_at": None,
+    }
+    meta = _resolve_chat_config(user_id, db=db)
+    return {
+        "config": payload,
+        "effective": meta,
+        "defaults": dict(COMPANION_LLM_DEFAULTS),
+        "independent": True,
+    }
+
+
+@router.get("/companion/llm/config")
+def get_companion_llm_config(
+    db: Session = Depends(get_db),
+    user=Depends(require_user),
+) -> Dict[str, Any]:
+    """读取当前用户的 AI 宠物专属 LLM 配置（脱敏）与生效来源。"""
+    return _companion_config_payload(db, user.id)
+
+
+@router.post("/companion/llm/config")
+def save_companion_llm_config(
+    req: CompanionLLMConfigRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_user),
+) -> Dict[str, Any]:
+    """保存 AI 宠物专属 LLM 配置（独立于主系统 LLM；Key 加密存储）。
+
+    - api_key 留空/不传：保留已保存的 Key（避免每次改模型都要重填）
+    - provider/base_url/model 缺省时写入 OpenAI 格式默认值
+    """
+    provider = (req.provider or COMPANION_LLM_DEFAULTS["provider"]).strip() or COMPANION_LLM_DEFAULTS["provider"]
+    base_url = (req.base_url or "").strip() or COMPANION_LLM_DEFAULTS["base_url"]
+    model = (req.model or "").strip() or COMPANION_LLM_DEFAULTS["model"]
+
+    existing = uc.get_user_api_config(db, user.id, _COMPANION_LLM_SERVICE)
+    api_key_arg = None
+    if req.api_key is not None and req.api_key.strip():
+        api_key_arg = req.api_key.strip()
+    elif existing is None:
+        # 首次保存且未填 Key：允许只存 URL/模型，但提示前端后续补 Key
+        api_key_arg = None
+
+    uc.set_user_api_config(
+        db,
+        user.id,
+        _COMPANION_LLM_SERVICE,
+        api_key=api_key_arg,
+        base_url=base_url,
+        provider=provider,
+        default_model=model,
+        enabled=True,
+    )
+    result = _companion_config_payload(db, user.id)
+    result["message"] = "AI 宠物设置已保存"
+    return result
+
+
+@router.delete("/companion/llm/config")
+def delete_companion_llm_config(
+    db: Session = Depends(get_db),
+    user=Depends(require_user),
+) -> Dict[str, Any]:
+    """清除宠物专属配置，回退到「用户主 LLM 配置 / 系统默认」。"""
+    deleted = uc.delete_user_api_config(db, user.id, _COMPANION_LLM_SERVICE)
+    result = _companion_config_payload(db, user.id)
+    result["message"] = "已清除宠物专属设置，回退系统默认" if deleted else "本来就没有宠物专属设置"
+    return result
+
+
+@router.post("/companion/llm/test")
+async def test_companion_llm(
+    req: CompanionLLMTestRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_user),
+) -> Dict[str, Any]:
+    """测试宠物 LLM 连通性。
+
+    表单里给了 api_key 就用临时参数测试；没给则用已保存的宠物配置（再退主配置/环境变量）。
+    """
+    provider = (req.provider or "").strip() or None
+    base_url = (req.base_url or "").strip() or None
+    model = (req.model or "").strip() or None
+    api_key = (req.api_key or "").strip() or None
+
+    if not api_key:
+        row = uc.get_user_api_config(db, user.id, _COMPANION_LLM_SERVICE)
+        if row and row.api_key:
+            api_key = uc.decrypt_secret(row.api_key) or None
+            base_url = base_url or row.base_url
+            provider = provider or row.provider
+            model = model or row.default_model
+
+    try:
+        used = await get_llm_manager().test_connection(
+            user_id=user.id,
+            provider=provider,
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            db=db,
+        )
+        return {"success": True, "message": f"连接成功，模型: {used}"}
+    except llm_exc.LLMError as exc:
+        return {"success": False, "message": _describe_llm_error(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "message": f"连接失败: {str(exc)[:200]}"}
+
+
+@router.get("/companion/llm/providers")
+def list_companion_llm_providers(user=Depends(require_user)) -> Dict[str, Any]:
+    """可选 provider 列表（含 OpenAI 格式默认 URL/模型）。"""
+    from app.llm.registry import provider_options
+    return {"providers": provider_options(), "defaults": dict(COMPANION_LLM_DEFAULTS)}
+
+
+@router.post("/companion/llm/models")
+async def list_companion_llm_models(
+    req: CompanionLLMTestRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_user),
+) -> Dict[str, Any]:
+    """用给定/已保存的宠物参数拉取可用模型列表。"""
+    provider = (req.provider or "").strip() or None
+    base_url = (req.base_url or "").strip() or None
+    api_key = (req.api_key or "").strip() or None
+    if not api_key:
+        row = uc.get_user_api_config(db, user.id, _COMPANION_LLM_SERVICE)
+        if row and row.api_key:
+            api_key = uc.decrypt_secret(row.api_key) or None
+            base_url = base_url or row.base_url
+            provider = provider or row.provider
+    try:
+        models = await get_llm_manager().list_models(
+            user_id=user.id, provider=provider, api_key=api_key, base_url=base_url, db=db,
+        )
+        return {"success": True, "models": models}
+    except llm_exc.LLMError as exc:
+        return {"success": False, "models": [], "message": _describe_llm_error(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "models": [], "message": f"获取模型失败: {str(exc)[:200]}"}
