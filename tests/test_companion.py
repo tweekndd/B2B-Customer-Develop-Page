@@ -468,3 +468,64 @@ def test_provider_chat_stream_yields_deltas():
     finally:
         mod._get_shared_client = original
         asyncio.run(client.aclose())
+
+
+def test_chat_timeout_defaults_are_relaxed():
+    """免费模型场景：总超时与流式空闲超时默认值应足够宽松。"""
+    assert companion._CHAT_AI_TIMEOUT >= 120, "总超时默认应至少 120 秒"
+    assert companion._CHAT_STREAM_IDLE_TIMEOUT >= 60, "流式空闲超时默认应至少 60 秒"
+    assert companion._CHAT_STREAM_IDLE_TIMEOUT <= companion._CHAT_AI_TIMEOUT
+
+
+def _run_stream_to_body(monkeypatch, fake_stream, user_id):
+    from unittest.mock import patch as _patch
+
+    meta = {"provider": "glm", "model": "m", "base_url": "", "api_key_set": True,
+            "source": "user", "model_from_user": True}
+    monkeypatch.setattr(companion, "_resolve_chat_config", lambda uid: meta)
+    companion._chat_rl_buckets.clear()
+
+    class FakeMgr:
+        def chat_stream(self, *a, **k):
+            return fake_stream()
+
+    class Req:
+        session = {"user_id": user_id}
+
+    async def run():
+        with _patch.object(companion, "get_llm_manager", return_value=FakeMgr()):
+            resp = await companion.companion_chat_stream(
+                companion.ChatRequest(session_id=f"idle-{user_id}", message="hi"), Req()
+            )
+            chunks = []
+            async for chunk in resp.body_iterator:
+                chunks.append(chunk if isinstance(chunk, str) else chunk.decode("utf-8"))
+            return "".join(chunks)
+
+    return asyncio.run(run())
+
+
+def test_chat_stream_idle_timeout_only_triggers_on_real_silence(monkeypatch):
+    """持续吐字（间隔小于空闲阈值）不应被误杀；真正沉默才超时。"""
+    monkeypatch.setattr(companion, "_CHAT_AI_TIMEOUT", 10.0)
+    monkeypatch.setattr(companion, "_CHAT_STREAM_IDLE_TIMEOUT", 0.3)
+
+    async def steady(*a, **k):
+        for p in ["慢", "但", "在", "吐", "字"]:
+            await asyncio.sleep(0.05)
+            yield p
+
+    body = _run_stream_to_body(monkeypatch, steady, 4001)
+    assert "event: done" in body, "持续输出应正常完成"
+    assert "event: error" not in body
+    assert body.count("event: delta") == 5
+
+    async def silent(*a, **k):
+        yield "开头"
+        await asyncio.sleep(0.8)  # 远超 0.3s 空闲阈值
+        yield "不该出现"
+
+    body2 = _run_stream_to_body(monkeypatch, silent, 4002)
+    assert "event: error" in body2, "长时间沉默应触发超时"
+    assert "超时" in body2
+    assert "不该出现" not in body2

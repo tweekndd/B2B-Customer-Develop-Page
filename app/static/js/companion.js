@@ -300,7 +300,7 @@
             if (s >= 500) return '服务器暂时出错（' + s + '），请稍后重试；若持续出现请查看服务日志。';
             return '请求失败（HTTP ' + s + '）' + (d ? '：' + d : '，请稍后重试。');
         }
-        if (err && err.name === 'AbortError') return '请求超时或已取消，请重试。';
+        if (err && err.name === 'AbortError') return '等待 AI 回复超时（已等待约 3 分钟）。免费模型可能较慢，请稍后重试或到「AI 设置」换用更快的模型。';
         if (err && err.message && err.message.indexOf('流式读取') >= 0) return '当前浏览器不支持流式读取，请升级到较新的浏览器。';
         return '网络似乎开小差了（无法连接服务器或连接中断），请检查网络后重试。';
     }
@@ -323,7 +323,10 @@
         var startedTyping = false;
 
         var controller = ('AbortController' in window) ? new AbortController() : null;
-        var timeout = setTimeout(function () { if (controller) controller.abort(); }, 20000);
+        // 前端硬超时需大于后端总时长上限（默认 180s），否则会在后端返回前先掐断流式响应。
+        // 后端超时由 COMPANION_CHAT_TIMEOUT 控制；如调大后端值，这里也要相应调大。
+        var CHAT_TIMEOUT_MS = 200000;
+        var timeout = setTimeout(function () { if (controller) controller.abort(); }, CHAT_TIMEOUT_MS);
         var opts = {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

@@ -14,6 +14,7 @@ AI 伙伴（悬浮窗/宠物）反馈 + 对话 API
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from collections import deque
@@ -231,7 +232,14 @@ _CHAT_SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _CHAT_RL_WINDOW = 60.0
 _CHAT_RL_MAX = 15             # 对话限流：每用户每分钟最多 15 条（比反馈更耗额度）
 _chat_rl_buckets: Dict[str, deque] = {}
-_CHAT_AI_TIMEOUT = 12.0
+
+# ── AI 对话超时：免费/限速模型首字和整体输出都慢，放宽时限并支持环境变量覆盖 ──
+# 总时长硬上限（防止慢速但持续输出的模型无限挂起；非流式 wait_for / 流式兜底都用它）
+_CHAT_AI_TIMEOUT = float(os.getenv("COMPANION_CHAT_TIMEOUT", "180"))
+# 流式「空闲」上限：距离上一段增量超过这个秒数才判超时——慢模型慢慢吐字不会被误杀
+_CHAT_STREAM_IDLE_TIMEOUT = float(
+    os.getenv("COMPANION_CHAT_IDLE_TIMEOUT", str(max(60.0, _CHAT_AI_TIMEOUT / 2)))
+)
 
 _CHAT_SYSTEM_PROMPT = (
     "你是「AI 客户开发系统」内置的 AI 伙伴，名字叫方大同，一个友好、专业、简洁的中文助手。"
@@ -325,13 +333,22 @@ def _describe_llm_error(exc: BaseException) -> str:
     if isinstance(exc, llm_exc.LLMModelUnavailableError):
         return "所配置的模型暂不可用或接口返回服务端错误（HTTP 5xx）。请确认模型名是否正确、该模型是否对你的密钥开放。"
     if isinstance(exc, llm_exc.LLMTimeoutError):
-        return f"AI 服务响应超时（超过 {int(_CHAT_AI_TIMEOUT)} 秒）。可能是网络较慢或模型负载高，请重试。"
+        # 底层 provider 的 httpx 超时（默认 120s）是「单次请求/读取间隔」，可能早于 companion 外层总上限触发，
+        # 因此直接带出异常里的真实秒数，避免文案写死 180s 造成误导。
+        detail = str(exc).strip()
+        return (
+            f"AI 服务响应超时（{detail}）。免费模型负载较高时首字可能较慢，"
+            "请稍后重试；若持续超时可到「AI 设置」换用更快的模型。"
+        )
     if isinstance(exc, llm_exc.LLMConnectionError):
         return "无法连接到 AI 服务接口。请检查网络、接口地址（Base URL）是否正确、以及是否需要代理。"
     if isinstance(exc, llm_exc.LLMContentError):
         return f"AI 服务返回的内容无法解析：{str(exc)[:120]}"
     if isinstance(exc, asyncio.TimeoutError):
-        return f"请求超时（超过 {int(_CHAT_AI_TIMEOUT)} 秒），请稍后重试。"
+        return (
+            f"AI 回复超时：连续 {int(_CHAT_STREAM_IDLE_TIMEOUT)} 秒没有新内容，"
+            f"或总时长超过 {int(_CHAT_AI_TIMEOUT)} 秒。免费模型可能较慢，请稍后重试。"
+        )
     return f"未知错误（{type(exc).__name__}）：{str(exc)[:160]}"
 
 
@@ -449,14 +466,27 @@ async def companion_chat_stream(payload: ChatRequest, request: Request) -> Strea
 
         pieces: List[str] = []
         started = time.monotonic()
+        last_piece_at = started
         try:
             stream = get_llm_manager().chat_stream(
                 _chat_messages(history), user_id=user_id, temperature=0.7, max_tokens=1024
             )
-            async for piece in stream:
-                if time.monotonic() - started > _CHAT_AI_TIMEOUT:
+            # 空闲超时模型：只要还在持续吐字就一直等，只有「长时间没有任何新内容」
+            # 或「总时长触顶」才判超时。免费模型首字慢、逐字吐的节奏都能正常完成。
+            aiter = stream.__aiter__()
+            while True:
+                now = time.monotonic()
+                if now - started > _CHAT_AI_TIMEOUT:
                     raise asyncio.TimeoutError()
+                idle_left = _CHAT_STREAM_IDLE_TIMEOUT - (now - last_piece_at)
+                if idle_left <= 0:
+                    raise asyncio.TimeoutError()
+                try:
+                    piece = await asyncio.wait_for(aiter.__anext__(), timeout=idle_left)
+                except StopAsyncIteration:
+                    break
                 if piece:
+                    last_piece_at = time.monotonic()
                     pieces.append(piece)
                     yield evt("delta", {"text": piece})
 
