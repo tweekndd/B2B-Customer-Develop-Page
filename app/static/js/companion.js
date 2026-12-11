@@ -298,13 +298,71 @@
         }, 220);
     }
 
+    // ── Markdown 安全渲染 ──
+    // 助手回答会携带检索到的网页内容/客户资料，属于不可信内容，必须先渲染再清洗。
+    // marked 负责 Markdown→HTML，DOMPurify 负责剔除 script/onerror/javascript: 等危险内容。
+    // 任何一步缺失都安全降级为纯文本（绝不把不可信 HTML 直接塞进页面）。
+    function renderMarkdown(text) {
+        var raw = text == null ? '' : String(text);
+        var lib = window.marked;
+        var purify = window.DOMPurify;
+        if (!lib || typeof lib.parse !== 'function' || !purify || typeof purify.sanitize !== 'function') {
+            var el = document.createElement('div');
+            el.textContent = raw;
+            return el;
+        }
+        var html;
+        try {
+            html = lib.parse(raw, { gfm: true, breaks: true });
+            html = purify.sanitize(html, {
+                ADD_ATTR: ['target', 'rel'],
+                FORBID_TAGS: ['style', 'iframe', 'form', 'object', 'embed'],
+                FORBID_ATTR: ['style']
+            });
+        } catch (e) {
+            log('Markdown 渲染失败，降级纯文本：', e);
+            var fb = document.createElement('div');
+            fb.textContent = raw;
+            return fb;
+        }
+        var wrap = document.createElement('div');
+        wrap.className = 'md-ok';
+        wrap.innerHTML = html;
+        // 所有链接新窗口打开并隔离 opener；仅允许 http/https/相对路径，其余协议去掉
+        Array.prototype.forEach.call(wrap.querySelectorAll('a[href]'), function (a) {
+            var href = a.getAttribute('href') || '';
+            if (!/^(https?:\/\/|\/|#)/i.test(href)) { a.removeAttribute('href'); return; }
+            a.setAttribute('target', '_blank');
+            a.setAttribute('rel', 'noopener noreferrer');
+        });
+        return wrap;
+    }
+
+    function setBubbleMarkdown(bubble, text) {
+        if (!bubble) return;
+        bubble.innerHTML = '';
+        var rendered = renderMarkdown(text);
+        // 仅当 marked + DOMPurify 都可用时 renderMarkdown 返回的元素带 md-ok 标记；
+        // 降级纯文本时保留原 white-space:pre-wrap，避免换行丢失。
+        if (rendered.classList && rendered.classList.contains('md-ok')) {
+            bubble.classList.add('md-rendered');
+        } else {
+            bubble.classList.remove('md-rendered');
+        }
+        while (rendered.firstChild) bubble.appendChild(rendered.firstChild);
+    }
+
     function appendMessage(role, content, isError) {
         if (!state.chatLog) return;
         var row = document.createElement('div');
         row.className = 'cc-msg ' + (role === 'user' ? 'cc-msg-user' : 'cc-msg-bot') + (isError ? ' cc-msg-error' : '');
         var bubble = document.createElement('div');
         bubble.className = 'cc-msg-bubble';
-        bubble.textContent = content || '';
+        if (role === 'assistant' && !isError) {
+            setBubbleMarkdown(bubble, content || '');
+        } else {
+            bubble.textContent = content || '';
+        }
         row.appendChild(bubble);
         state.chatLog.appendChild(row);
         state.chatLog.scrollTop = state.chatLog.scrollHeight;
@@ -673,6 +731,7 @@
                             startedTyping = true;
                         }
                         answerText += (data && data.text) || '';
+                        // 打字过程保持纯文本，避免 ** / ``` 等半成品标记闪烁；done 时统一渲染 Markdown
                         if (answerBubble) answerBubble.textContent = answerText;
                         if (state.chatLog) state.chatLog.scrollTop = state.chatLog.scrollHeight;
                     } else if (eventName === 'done') {
@@ -680,7 +739,7 @@
                         var finalText = answerText.trim();
                         if (finalText) {
                             state.chatHistory.push({ role: 'assistant', content: finalText });
-                            if (answerBubble) answerBubble.textContent = finalText;
+                            setBubbleMarkdown(answerBubble, finalText);
                         }
                         finish(false);
                     } else if (eventName === 'error') {

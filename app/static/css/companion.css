@@ -179,6 +179,52 @@
     background: var(--warning-bg);
     color: var(--text-primary);
 }
+/* ── AI 回答的 Markdown 排版 ── */
+.cc-msg-bot .cc-msg-bubble.md-rendered { white-space: normal; }
+.cc-msg-bubble.md-rendered p { margin: 0 0 7px; }
+.cc-msg-bubble.md-rendered p:last-child { margin-bottom: 0; }
+.cc-msg-bubble.md-rendered h1,
+.cc-msg-bubble.md-rendered h2,
+.cc-msg-bubble.md-rendered h3,
+.cc-msg-bubble.md-rendered h4 { font-size: 13px; font-weight: 600; margin: 9px 0 5px; line-height: 1.4; }
+.cc-msg-bubble.md-rendered h1:first-child,
+.cc-msg-bubble.md-rendered h2:first-child,
+.cc-msg-bubble.md-rendered h3:first-child { margin-top: 0; }
+.cc-msg-bubble.md-rendered ul,
+.cc-msg-bubble.md-rendered ol { margin: 5px 0; padding-left: 19px; }
+.cc-msg-bubble.md-rendered li { margin: 2px 0; }
+.cc-msg-bubble.md-rendered strong { font-weight: 600; }
+.cc-msg-bubble.md-rendered a { color: var(--accent-600); text-decoration: underline; word-break: break-all; }
+.cc-msg-bubble.md-rendered code {
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
+    background: rgba(127, 127, 127, 0.14);
+    padding: 1px 4px;
+    border-radius: 4px;
+}
+.cc-msg-bubble.md-rendered pre {
+    margin: 7px 0;
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: rgba(127, 127, 127, 0.12);
+    overflow-x: auto;
+    white-space: pre;
+    line-height: 1.5;
+}
+.cc-msg-bubble.md-rendered pre code { background: transparent; padding: 0; }
+.cc-msg-bubble.md-rendered blockquote {
+    margin: 7px 0;
+    padding: 4px 10px;
+    border-left: 3px solid var(--accent-400);
+    background: rgba(127, 127, 127, 0.08);
+    color: var(--text-secondary, var(--text-primary));
+}
+.cc-msg-bubble.md-rendered table { width: 100%; border-collapse: collapse; margin: 7px 0; font-size: 12px; }
+.cc-msg-bubble.md-rendered th,
+.cc-msg-bubble.md-rendered td { border: 1px solid var(--border-color); padding: 4px 7px; text-align: left; }
+.cc-msg-bubble.md-rendered th { background: rgba(127, 127, 127, 0.08); font-weight: 600; }
+.cc-msg-bubble.md-rendered hr { border: 0; border-top: 1px solid var(--border-color); margin: 9px 0; }
+
 .cc-typing { display: flex; gap: 4px; padding: 3px 2px; }
 .cc-typing i {
     width: 5px; height: 5px; border-radius: 50%;

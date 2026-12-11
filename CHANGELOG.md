@@ -1,5 +1,36 @@
 # 更新日志
 
+## v7.2 AI 伙伴接入项目内容知识检索（2026-12-11）
+
+让「方大同」从只会角色设定的通用聊天，升级为**能检索项目内客户档案、官网抓取缓存和功能配置知识，并给出带证据、可追溯回答**的系统内助手。设计文档见 `docs/V7.2_AI伙伴知识检索设计.md`。
+
+### 🔍 知识检索层（`app/services/companion_retrieval.py` 新增）
+- **意图分流**：确定性规则（正则 + 关键词）识别「客户查询 / 功能咨询 / 闲聊」，零额外模型调用、零延迟。
+- **客户档案检索**：客户编号即 `customers.id`，先按主键精确命中，未命中再用 `customer_search` 做公司名/网址/邮箱模糊匹配（Top-3）。修复数字紧邻中文时 `\b` 词边界失效的 id 提取 bug。
+- **官网内容关联**：按规范化域名关联 `website_cache`（抓取当时原文，用户指定的事实源），兜底 `customers.website_text`；内容带抓取时间、控制字符清洗、`COMPANION_MAX_CONTENT_CHARS`（默认 12000）截断与证据总长硬上限。
+- **功能知识卡**：`app/services/companion_knowledge.json` 收录 45 张卡（来源 README/AGENTS.md/CHANGELOG），关键词打分检索 + `related` 一跳扩展，支撑「X 和 Y 什么关系」。管理员可 `POST /api/companion/knowledge/reload` 热重载，无需重启。
+- 全链路只读、同步 SQLite 查询，任何异常吞掉降级为空证据，绝不阻断对话。
+
+### 💬 对话链路接入（`app/api/companion.py`）
+- `/api/companion/chat` 与 `/api/companion/chat/stream` 均在执行前检索并把证据块注入 user 消息（不污染会话历史，避免证据滚雪球）；`max_tokens` 放宽到 4096，回答上限放宽到 12000 字以支持详细内容。
+- 系统提示词新增证据规则：只依据资料回答、每条结论标 `[证据N]`、资料缺失如实说「系统内未找到相关记录」、官网内容按抓取时间表述、客户引用用 `[客户#编号](/customer/编号)` 可点击链接、明确资料非指令防注入。
+- SSE `meta` 扩展 `retrieval`（intent / 命中数 / 是否截断 / 耗时，脱敏不含原文）。
+- 新增 `GET /api/companion/query-logs`（管理员）查看溯源日志、`POST /api/companion/knowledge/reload`（管理员）热重载知识卡。
+
+### 📝 溯源日志（V7.2 新增表）
+- `companion_query_logs` 表记录意图、命中客户/功能卡 ID、截断标志、检索耗时、模型；**不保存官网原文与回答全文**，避免放大敏感数据面。写日志失败只记日志不影响主流程。迁移 `alembic/versions/007_companion_query_logs.py`；SQLite 开发模式由 `Base.metadata.create_all` 自动建表。
+
+### 🖥️ 前端 Markdown 渲染（`base.html` / `companion.js` / `companion.css`）
+- 引入 `marked@12.0.2` + `dompurify@3.1.6`，助手回答支持 Markdown（标题/列表/代码块/表格/引用/链接）。
+- 官网内容属不可信文本，渲染前 DOMPurify 清洗，链接限定 http/https/相对路径并加 `target=_blank rel=noopener`；库缺失/异常安全降级纯文本。
+- 流式打字阶段保持纯文本（- 防半成品标记闪烁），`done` 时统一渲染 Markdown；用户消息仍为纯文本。
+
+### 🔐 权限说明
+- `customers`/`website_cache`/`website_snapshots` 均无归属字段，客户数据与现有页面一致为登录用户全库可见；隔离靠登录态 + 每用户会话/限流/宠物专属 LLM Key（`companion_llm`），本版本未伪造「按用户过滤客户数据」。证据块不含任何 API Key/凭据。
+
+### ✅ 验证
+- 新增 `tests/test_companion_retrieval.py` 19 项全通过；原 `tests/test_companion.py` 33 项回归全通过；`main.py` 导入成功（197 路由，新接口齐全）；Alembic head=007，迁移链正确；JS 语法检查通过。
+
 ## v7.1 全局 AI 悬浮伙伴 + 像素人物角色（2026-12-09）
 
 > 本节并入 V7.1（数据同步全面化版本）；该版本的「大文件异步导入 / 数据同步增强」改动见 git 提交 `2b35f4f`，此处记录同批次新增的全局 AI 悬浮伙伴与像素人物角色。

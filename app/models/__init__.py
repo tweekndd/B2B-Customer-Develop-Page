@@ -39,6 +39,8 @@ from .inbox import (  # noqa: F401
 )
 # V7.1（方案 B）：大文件异步导入任务进度
 from .sync_job import SyncImportJob  # noqa: F401
+# V7.2：AI 伙伴知识检索问答日志
+from .companion import CompanionQueryLog  # noqa: F401
 
 
 def init_db():

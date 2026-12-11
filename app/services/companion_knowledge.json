@@ -1,0 +1,459 @@
+{
+  "meta": {
+    "version": "7.2",
+    "updated": "2026-12-11",
+    "note": "AI 伙伴功能知识卡。功能/配置变更后请同步本文件并更新 updated 字段。"
+  },
+  "cards": [
+    {
+      "id": "discovery_search",
+      "title": "客户发现搜索",
+      "aliases": ["搜索客户", "找客户", "客户发现", "搜索任务", "关键词搜索"],
+      "summary": "按国家+关键词启动一轮客户发现：AI 扩展关键词→多引擎搜索→过滤官网→去重，产出候选客户。入口在「客户发现」页。",
+      "howto": "在「客户发现」页选择国家、填写产品关键词，点开始；进度通过 SSE 实时推送，支持断点续跑。",
+      "config": ["SEARCH_ENGINE=searxng|tavily|serpapi", "SEARCH_ENGINE 未设时自动探测：有 SEARXNG_URL 用 SearXNG，否则 Tavily，否则 SerpAPI", "逐用户配额：user.search_depth_limit / search_quota"],
+      "related": ["keyword_expansion", "multi_engine", "search_cache", "user_quota"],
+      "source": "README.md#客户发现与智能分析 / AGENTS.md#Discovery Flow"
+    },
+    {
+      "id": "keyword_expansion",
+      "title": "AI 关键词扩展",
+      "aliases": ["扩展关键词", "关键词翻译", "本地语言关键词"],
+      "summary": "把产品关键词用 AI 扩展为目标国家本地语言的采购方角色词（distributor/importer 等），提升当地搜索命中。",
+      "howto": "由搜索任务自动调用，无需手动；基础关键词为空时返回通用采购方角色词。",
+      "config": ["依赖 GLM/用户的 LLM 配置（service=llm）", "失败时回退基础关键词"],
+      "related": ["discovery_search", "country_language", "llm_config"],
+      "source": "AGENTS.md#Multi-language Search"
+    },
+    {
+      "id": "country_language",
+      "title": "国家-语言映射",
+      "aliases": ["语言映射", "country_language_map", "多语言搜索"],
+      "summary": "内置 130+ 国家到语言的映射，用于关键词翻译和搜索引擎的 hl/lr/cr 参数。",
+      "howto": "由关键词扩展与搜索服务自动使用，一般无需配置。",
+      "config": ["app/services/country_language_map.py"],
+      "related": ["keyword_expansion", "discovery_search"],
+      "source": "AGENTS.md#Multi-language Search"
+    },
+    {
+      "id": "multi_engine",
+      "title": "多搜索引擎切换",
+      "aliases": ["SearXNG", "Tavily", "SerpAPI", "搜索引擎", "切换引擎"],
+      "summary": "支持 SearXNG（自托管免费）、Tavily、SerpAPI 三种搜索源，运行时按用户/全局配置切换。",
+      "howto": "在「AI 与 API 设置」页选择搜索引擎；未配置 Key 时自动回退可用引擎。",
+      "config": ["SEARXNG_URL 默认 http://127.0.0.1:8888", "TAVILY_API_KEY / SERPAPI_API_KEY 可选", "SEARCH_ENGINE 可强制指定", "用户偏好按 user 持久化（/api/discovery/search-engine）"],
+      "related": ["discovery_search", "search_cache", "user_quota"],
+      "source": "README.md#环境变量完整表 / AGENTS.md#External APIs"
+    },
+    {
+      "id": "company_filter",
+      "title": "官网过滤与识别",
+      "aliases": ["过滤网站", "公司官网", "site_classifier", "company_filter"],
+      "summary": "从搜索结果中剔除社交平台、新闻、黄页等非官网链接，保留企业官网作为分析对象。",
+      "howto": "搜索流程中自动执行，结果即为客户候选。",
+      "config": ["app/services/company_filter.py", "app/services/site_classifier.py"],
+      "related": ["discovery_search", "website_scrape"],
+      "source": "README.md#客户发现与智能分析 / AGENTS.md#Discovery Flow"
+    },
+    {
+      "id": "website_scrape",
+      "title": "官网抓取",
+      "aliases": ["爬官网", "抓取网站", "官网内容", "website_scraper", "Firecrawl", "Jina Reader"],
+      "summary": "对候选官网做三阶段抓取（HEAD 预检+链接发现+异步并发 GET），提取 About/Products 等页面纯文本；失败时用 Jina AI Reader / Firecrawl 降级兜底。",
+      "howto": "搜索流程中自动抓取；详情页可「重新抓取」单个客户。抓取原文存入 website_cache 与 website_snapshots。",
+      "config": ["FIRECRAWL_API_KEY 可选", "website_cache 缓存 7 天", "scrape_status / fail_reason 记录状态"],
+      "related": ["website_cache", "website_snapshots", "ai_analysis", "company_filter"],
+      "source": "README.md#客户发现与智能分析 / AGENTS.md#Discovery Flow"
+    },
+    {
+      "id": "website_cache",
+      "title": "官网缓存",
+      "aliases": ["website_cache", "官网内容缓存", "抓取缓存"],
+      "summary": "按域名缓存抓取到的官网纯文本（content）与内容哈希，避免重复抓取；是 AI 总结『网站是什么样』的主要事实源。",
+      "howto": "由抓取服务自动写入；缓存 7 天过期。AI 伙伴回答官网内容问题时读取此处。",
+      "config": ["website_cache 表：website / content / content_hash / last_crawled", "缓存 TTL 7 天", "管理页可清理缓存"],
+      "related": ["website_scrape", "website_snapshots", "cache_tiers"],
+      "source": "AGENTS.md#Caching / app/models/enrichment.py"
+    },
+    {
+      "id": "website_snapshots",
+      "title": "官网快照",
+      "aliases": ["快照", "website_snapshots", "官网快照"],
+      "summary": "按客户保存每次抓取的官网内容快照（含来源、抓取状态、时间），用于历史对比与可追溯。",
+      "howto": "抓取时自动写入，客户详情页可查看历史。",
+      "config": ["website_snapshots 表：customer_id / website / content / source / created_at"],
+      "related": ["website_scrape", "website_cache", "analysis_runs"],
+      "source": "README.md#数据库设计 / app/models/intelligence.py"
+    },
+    {
+      "id": "ai_analysis",
+      "title": "AI 智能分析",
+      "aliases": ["分析客户", "AI分析", "glm_analyzer", "智能分析"],
+      "summary": "AI 读取官网文本，结构化输出公司类型、买家意向评分、价格询盘标记、开发切入点、推荐联系职位，且必须附证据。",
+      "howto": "详情页点「AI 分析」，或搜索后批量分析；受用户 ai_analysis_enabled 权限控制。",
+      "config": ["service=llm 的用户 LLM 配置，未配置回退环境变量", "ai_status / analyzed_at 记录状态", "输出含 evidence 字段（必填、不臆造）"],
+      "related": ["lead_scoring", "glm_config", "analysis_cache", "user_permission"],
+      "source": "README.md#客户发现与智能分析 / AGENTS.md#AI 输出"
+    },
+    {
+      "id": "lead_scoring",
+      "title": "7 维线索评分",
+      "aliases": ["评分", "7维评分", "打分", "lead grade", "A级客户", "总分"],
+      "summary": "100 分制 7 维评分：产品匹配30+应用场景20+客户类型15+商业可能性15+技术业务10+地理5+可信度5，输出 A/B/C/D/EXCLUDE 等级。",
+      "howto": "分析后自动计算，列表/详情页查看等级与分数；规则在「评分配置」页调整。",
+      "config": ["app/services/scoring_engine.py", "industry_config.json 的 product_keywords 等", "阈值：A≥80 / B≥60 / C≥40 / D"],
+      "related": ["industry_config", "ai_analysis", "buyer_intent", "competitor_exclude"],
+      "source": "README.md#核心功能 / AGENTS.md#7维 Lead Scoring"
+    },
+    {
+      "id": "buyer_intent",
+      "title": "买家意向评分",
+      "aliases": ["买家意向", "buyer_intent_score", "高购买意向", "价格询盘"],
+      "summary": "0-10 分表示采购意向；经销商/贸易商/进口商按高价值采购方计分，不因非终端用户降分；价格询盘额外加分。",
+      "howto": "分析后自动产出，列表显示意向徽章；is_price_inquiry 标记询价。",
+      "config": ["customers.buyer_intent_score / is_price_inquiry", "scoring.price_inquiry 可配"],
+      "related": ["ai_analysis", "lead_scoring"],
+      "source": "AGENTS.md#买家/供应商评分分级"
+    },
+    {
+      "id": "industry_config",
+      "title": "行业适配配置",
+      "aliases": ["industry_config", "评分配置", "产品关键词", "行业关键词"],
+      "summary": "通过 industry_config.json 注入产品/方案关键词、竞品、渠道伙伴信号、场景→产品映射，让系统适配任意 B2B 赛道；留空则全行业通用不臆断。",
+      "howto": "编辑 JSON 或「评分配置」页修改；PUT /api/config 会自动清缓存立即生效，直接改文件需重启。",
+      "config": ["product_keywords", "direct_competitors", "existing_partner_signals", "product_mapping", "生效依赖 invalidate_config_cache()"],
+      "related": ["lead_scoring", "competitor_exclude", "country_weights", "prompt_template"],
+      "source": "README.md#行业适配配置 / AGENTS.md#Configuration"
+    },
+    {
+      "id": "country_weights",
+      "title": "国家权重",
+      "aliases": ["country_weights", "国家优先级", "重点市场"],
+      "summary": "国家→地理匹配分映射；默认全部国家等权（Other=3），可覆盖重点市场。",
+      "howto": "编辑 country_weights.json 或「评分配置」页。",
+      "config": ["app/services/country_weights.json 默认 {\"Other\":3}"],
+      "related": ["industry_config", "lead_scoring"],
+      "source": "README.md#行业适配配置"
+    },
+    {
+      "id": "competitor_exclude",
+      "title": "竞品与渠道排除",
+      "aliases": ["竞品", "排除", "EXCLUDE", "渠道伙伴", "direct_competitors"],
+      "summary": "命中已配置竞品→DIRECT_COMPETITOR→EXCLUDE 不进普通线索池；命中渠道伙伴信号→CHANNEL_PARTNER 单独处理。",
+      "howto": "在 industry_config.json 配置竞品/伙伴信号；未配置时不做此类结论。",
+      "config": ["industry_config.direct_competitors / existing_partner_signals"],
+      "related": ["industry_config", "lead_scoring"],
+      "source": "AGENTS.md#排除逻辑"
+    },
+    {
+      "id": "email_discovery",
+      "title": "瀑布式邮箱挖掘",
+      "aliases": ["找邮箱", "邮箱查找", "waterfall", "Hunter", "Tomba", "Prospeo", "四级瀑布"],
+      "summary": "四级瀑布查找邮箱：Hunter→Tomba→Prospeo→官网抓取兜底，结果去重、按来源打标与置信度排序。",
+      "howto": "详情页点查找邮箱，或批量；受 email_finding_enabled 权限控制。",
+      "config": ["HUNTER_API_KEY / TOMBA_API_KEY+SECRET / PROSPEO_API_KEY", "EMAIL_DISCOVERY_MIN_RESULTS 默认 2（低于此值触发下一级）"],
+      "related": ["email_extractor", "customer_emails", "user_permission", "email_quota"],
+      "source": "README.md#瀑布式邮箱挖掘 / AGENTS.md#Email Discovery"
+    },
+    {
+      "id": "email_extractor",
+      "title": "官网邮箱提取",
+      "aliases": ["邮箱提取", "info邮箱", "mailto", "email_extractor"],
+      "summary": "从官网抓取 info/sales/contact/procurement/project/marketing 等前缀邮箱，过滤 noreply/support 等黑名单前缀。",
+      "howto": "瀑布流第 4 级自动执行。",
+      "config": ["app/services/email_extractor.py", "app/services/waterfall_discovery.py 黑名单"],
+      "related": ["email_discovery", "website_scrape"],
+      "source": "AGENTS.md#Email Extraction"
+    },
+    {
+      "id": "customer_emails",
+      "title": "结构化邮箱管理",
+      "aliases": ["邮箱管理", "主邮箱", "customer_emails", "邮箱去重"],
+      "summary": "customer_emails 表是邮箱唯一事实源，记录来源、验证状态、主邮箱星标、备注；兼容旧 emails JSON 字段，支持手动增删改与合并。",
+      "howto": "客户详情页邮箱卡片管理；created_by_user_id 记录手动新增者。",
+      "config": ["customer_emails 表：email/source/verified/is_primary/created_by_user_id"],
+      "related": ["email_discovery", "outreach_send", "customer_duplicate"],
+      "source": "README.md#瀑布式邮箱挖掘 / AGENTS.md#Database"
+    },
+    {
+      "id": "email_composer",
+      "title": "AI 开发信生成",
+      "aliases": ["开发信", "写邮件", "邮件草稿", "email_composer", "生成邮件"],
+      "summary": "结合客户事实（公司/国家/官网/AI 摘要/需求）与产品卖点，按场景模板生成 Subject+Body，多语种自动检测；生成后不自动发送。",
+      "howto": "详情页「AI 开发信生成」→ 预览/编辑 → 保存草稿 / 重新生成 / 提交审批。",
+      "config": ["app/services/email_composer.py", "customers.email_draft", "detect_email_language(country)"],
+      "related": ["prompt_template", "outreach_approval", "country_language"],
+      "source": "README.md#AI 智能开发信助手 / AGENTS.md#Lead Qualification"
+    },
+    {
+      "id": "prompt_template",
+      "title": "Prompt 模板与版本",
+      "aliases": ["Prompt模板", "模板变量", "变量白名单", "freedom_level", "L0 L1 L2"],
+      "summary": "系统/用户模板分离，变量白名单防注入，版本快照不可变；freedom_level 分 L0/L1/L2/L3（生产默认 L1 受控改写）。",
+      "howto": "「Prompt 模板」页管理；模板引用未在 variables_schema 声明的 {{var}} 会被拒绝。",
+      "config": ["prompt_templates / prompt_versions 表", "generation_guard 风险检查（长度/高危承诺/注入/退订合规）"],
+      "related": ["email_composer", "outreach_approval", "industry_config"],
+      "source": "README.md#邮件外联闭环 / AGENTS.md#Phase1"
+    },
+    {
+      "id": "outreach_approval",
+      "title": "草稿审批工作台",
+      "aliases": ["审批", "邮件审核", "草稿", "待审批", "outreach_drafts"],
+      "summary": "草稿状态机 draft→pending→approved→sending→sent / rejected / cancelled；「邮件审核」页含待审批、全部草稿、发送记录、任务中心、禁止联系名单五个 Tab。",
+      "howto": "提交审批后到「邮件审核」页人工确认，approved 后才可发送。",
+      "config": ["outreach_drafts 表", "审批与发送双重检查黑名单"],
+      "related": ["prompt_template", "outreach_send", "unsubscribe_blacklist"],
+      "source": "README.md#邮件外联闭环 / AGENTS.md#Phase1"
+    },
+    {
+      "id": "outreach_send",
+      "title": "邮件发送",
+      "aliases": ["发邮件", "发送", "Himalaya", "SMTP", "幂等", "每日上限"],
+      "summary": "Himalaya CLI 经 SMTP 发送，凭据 Fernet 加密；幂等键防重复、账户每日上限、全局退订/退信/投诉黑名单三重保护。",
+      "howto": "审批通过后发送；发件账户在设置页配置并测试连接。发送任务由 Worker 执行。",
+      "config": ["HIMALAYA_BIN", "mail_sender_accounts.daily_limit", "幂等键 send:draft:{id}", "unsubscribe_blacklist 邮箱+域名两级"],
+      "related": ["outreach_approval", "worker", "unsubscribe_blacklist", "mail_account"],
+      "source": "README.md#邮件外联闭环 / AGENTS.md#Phase1"
+    },
+    {
+      "id": "mail_account",
+      "title": "发件账户配置",
+      "aliases": ["发件账户", "邮箱账户", "mail_sender_accounts", "SMTP配置"],
+      "summary": "配置外联发件邮箱的 SMTP/IMAP 参数与凭据（Fernet 加密），设置每日发送上限，并支持连接测试。",
+      "howto": "设置页填写并「测试连接」；Phase2 回复同步复用同账户 IMAP 凭据。",
+      "config": ["mail_sender_accounts 表：smtp/imap 主机端口、加密凭据、daily_limit、last_inbox_uid* 游标"],
+      "related": ["outreach_send", "inbox_sync", "reply_classification"],
+      "source": "AGENTS.md#Phase1 / Phase2"
+    },
+    {
+      "id": "inbox_sync",
+      "title": "回复同步",
+      "aliases": ["收件箱", "回复同步", "IMAP", "增量同步", "mail_messages"],
+      "summary": "IMAP 增量同步（UIDVALIDITY+最大 UID 游标），正文/附件外置对象存储，按域名匹配客户；默认每 30 分钟自动同步，可手动触发。",
+      "howto": "「回复中心」页点同步，或等待周期任务。",
+      "config": ["INBOX_SYNC_INTERVAL 默认 1800 秒", "mail_sender_accounts.last_inbox_uid*", "去重键 (provider, mail_account_id, provider_message_id)"],
+      "related": ["mail_account", "reply_classification", "customer_status", "object_storage"],
+      "source": "README.md#回复同步与 AI 分类 / AGENTS.md#Phase2"
+    },
+    {
+      "id": "reply_classification",
+      "title": "AI 回复分类",
+      "aliases": ["意图分类", "回复分类", "reply_classifier", "rfq"],
+      "summary": "规则预判退信/退订/OOO→LLM 输出结构化意图（rfq/interest/question/not_interested/unsubscribe/out_of_office/bounce/complaint/other）→规则兜底。",
+      "howto": "回复同步时自动分类，结果驱动待办与状态流转。",
+      "config": ["app/services/reply_classifier.py", "白名单 _sanitize"],
+      "related": ["inbox_sync", "customer_status", "todo", "unsubscribe_blacklist"],
+      "source": "AGENTS.md#Phase2"
+    },
+    {
+      "id": "unsubscribe_blacklist",
+      "title": "禁止联系名单",
+      "aliases": ["黑名单", "退订", "unsubscribe", "退信", "禁止联系"],
+      "summary": "全局退订/退信/投诉黑名单（邮箱+域名两级）；审批与发送双重检查，命中即阻止。",
+      "howto": "退信/退订回复自动加入，可在邮件审核页手动维护。",
+      "config": ["unsubscribe_blacklist 表"],
+      "related": ["outreach_send", "outreach_approval", "reply_classification"],
+      "source": "README.md#邮件外联闭环 / AGENTS.md#Phase2"
+    },
+    {
+      "id": "customer_status",
+      "title": "客户状态机",
+      "aliases": ["状态", "状态机", "跟进状态", "已发邮件", "已回复"],
+      "summary": "状态：待联系→已发邮件→已回复→意向沟通→报价中→成交/无效线索（终态）；自动流转只升不降，人工可任意跳转，全程审计。",
+      "howto": "详情页可手动改状态；发信/回复/退信等事件自动流转。",
+      "config": ["app/services/customer_status.py", "customer_status_history 审计表", "无效线索为 auto 终态，revive_customer 可复活"],
+      "related": ["inbox_sync", "todo", "reply_classification", "outreach_send"],
+      "source": "README.md#客户状态机 / AGENTS.md#Phase2"
+    },
+    {
+      "id": "todo",
+      "title": "跟进待办",
+      "aliases": ["待办", "任务", "customer_todos", "跟进"],
+      "summary": "待办类型：询价回复/跟进/需回复/投诉处理/其他，优先级 1高/2中/3低；意向回复自动生成待办。",
+      "howto": "回复中心/待办区处理，可 done/reopen/dismiss。",
+      "config": ["customer_todos 表：todo_type / priority / done"],
+      "related": ["customer_status", "reply_classification", "inbox_sync"],
+      "source": "README.md#客户状态机 / AGENTS.md#Phase2"
+    },
+    {
+      "id": "customer_duplicate",
+      "title": "客户去重与模糊搜索",
+      "aliases": ["去重", "模糊搜索", "customer_search", "重复客户"],
+      "summary": "按域名（主）+公司名模糊（辅）去重；列表/发现页搜索框对公司名/网址/邮箱/国家/城市/备注/关键词/AI摘要做子串匹配（空格分词 AND）。",
+      "howto": "搜索框直接输入片段；导入时自动去重合并。",
+      "config": ["app/services/deduplication.py", "app/services/customer_search.py"],
+      "related": ["sync_export_import", "customer_emails", "discovery_search"],
+      "source": "AGENTS.md#Deduplication / app/services/customer_search.py"
+    },
+    {
+      "id": "sync_export_import",
+      "title": "数据同步导出导入",
+      "aliases": ["同步", "导出", "导入", "JSON同步", "多设备", "sync"],
+      "summary": "JSON 格式导出/导入，支持 iCloud/Dropbox/USB 多设备同步，自动去重合并；无中心数据库。大文件走异步导入任务进度。",
+      "howto": "「数据同步」页导出 JSON，在另一设备导入；也可用 sync.sh。",
+      "config": ["API /api/sync/export 与 /api/sync/import", "sync_import_jobs 表记录大文件进度", "版本号见导出 JSON 的 version 字段"],
+      "related": ["customer_duplicate", "cache_tiers", "sync_job"],
+      "source": "README.md#辅助能力 / AGENTS.md#Sync Script"
+    },
+    {
+      "id": "sync_job",
+      "title": "大文件异步导入",
+      "aliases": ["异步导入", "导入进度", "sync_job"],
+      "summary": "V7.1 新增：大 JSON 导入异步执行，通过任务进度接口查询状态，避免请求超时。",
+      "howto": "导入大文件时自动走异步，页面显示进度。",
+      "config": ["sync_import_jobs 表", "app/models/sync_job.py"],
+      "related": ["sync_export_import"],
+      "source": "CHANGELOG.md#v7.1 / app/models/sync_job.py"
+    },
+    {
+      "id": "cache_tiers",
+      "title": "三级缓存体系",
+      "aliases": ["缓存", "三级缓存", "search_cache", "analysis_cache", "清理缓存"],
+      "summary": "搜索缓存(30天)、官网缓存(7天)、AI 分析缓存(内容哈希不变则永久)；另有邮箱/地理缓存。缓存命中不消耗 API 配额。",
+      "howto": "管理页可手动清理过期缓存；配置变更后需清对应缓存。",
+      "config": ["search_cache 30 天", "website_cache 7 天", "analysis_cache 内容哈希永久", "POST /admin/cleanup-cache"],
+      "related": ["website_cache", "analysis_cache", "industry_config", "sync_export_import"],
+      "source": "AGENTS.md#Caching"
+    },
+    {
+      "id": "analysis_cache",
+      "title": "AI 分析缓存",
+      "aliases": ["analysis_cache", "分析缓存", "内容哈希"],
+      "summary": "按官网内容哈希缓存 AI 分析结果，内容未变则永久复用，避免重复消耗 AI 额度。",
+      "howto": "分析时自动命中；抓取内容变化后哈希变化触发重分析。",
+      "config": ["analysis_cache 表：website / content_hash / raw_json"],
+      "related": ["cache_tiers", "ai_analysis", "website_cache"],
+      "source": "AGENTS.md#Caching"
+    },
+    {
+      "id": "user_permission",
+      "title": "多用户与权限管控",
+      "aliases": ["权限", "用户管理", "配额", "角色", "admin"],
+      "summary": "管理员创建/禁用用户、重置密码；逐用户配额（搜索深度、月度搜索配额、AI 分析开关、邮箱查找开关）；角色 admin/user。",
+      "howto": "「用户管理」页（管理员）配置。注意：客户数据为全库共享，权限是功能级而非数据行级。",
+      "config": ["users 表：role / search_depth_limit / search_quota / searches_used / ai_analysis_enabled / email_finding_enabled / is_active"],
+      "related": ["user_quota", "user_api_config", "ai_analysis", "email_discovery"],
+      "source": "README.md#多用户与权限管控 / app/auth.py"
+    },
+    {
+      "id": "user_quota",
+      "title": "搜索配额",
+      "aliases": ["搜索次数", "月度配额", "search_quota", "配额用完"],
+      "summary": "逐用户月度搜索配额与深度上限，admin 不限；缓存命中不消耗配额。",
+      "howto": "用户管理页调整；配额不足时搜索被拒绝并提示。",
+      "config": ["users.search_quota / searches_used", "consume_search_quota 依赖（admin 跳过）"],
+      "related": ["user_permission", "discovery_search", "cache_tiers"],
+      "source": "app/auth.py#consume_search_quota"
+    },
+    {
+      "id": "user_api_config",
+      "title": "用户级 API Key 隔离",
+      "aliases": ["API Key", "AI设置", "密钥", "user_api_config", "Fernet"],
+      "summary": "每个用户可保存自己的 LLM/搜索/邮箱等 Key（Fernet 加密），未配置回退服务器环境变量；宠物另有 companion_llm 独立配置。",
+      "howto": "「AI 与 API 设置」页或宠物「AI 设置」页填写。",
+      "config": ["user_api_config 表（user_id+service 唯一）", "API_CONFIG_ENCRYPTION_KEY", "service=llm 主配置 / service=companion_llm 宠物配置"],
+      "related": ["llm_config", "glm_config", "user_permission", "multi_engine"],
+      "source": "AGENTS.md#Round 3 用户级 API Key / app/api/companion.py"
+    },
+    {
+      "id": "llm_config",
+      "title": "LLM 统一架构",
+      "aliases": ["LLMManager", "模型降级", "provider", "get_llm_manager"],
+      "summary": "业务代码统一走 get_llm_manager().chat()；Provider 工厂+Router 自动重试与模型降级（超时重试、限流/不可用立即降级）。",
+      "howto": "一般无需直接配置；在 AI 设置页选服务商/模型/Key。",
+      "config": ["app/llm/ 目录", "GLM_FALLBACK_MODELS 降级链", "异常体系 Authentication/RateLimit/Timeout/ModelUnavailable 等"],
+      "related": ["glm_config", "user_api_config", "ai_analysis", "reply_classification"],
+      "source": "AGENTS.md#LLM 统一架构"
+    },
+    {
+      "id": "glm_config",
+      "title": "GLM 主模型配置",
+      "aliases": ["GLM", "模型名", "GLM_API_KEY", "默认模型"],
+      "summary": "系统默认 LLM 为智谱 GLM（glm-4.7-flash 免费旗舰），兼容旧 DEEPSEEK_API_KEY；模型与降级列表可配。",
+      "howto": "服务器 .env 设全局默认，或用户在 AI 设置页覆盖。",
+      "config": ["GLM_API_KEY / GLM_MODEL / GLM_FALLBACK_MODELS", "兼容 DEEPSEEK_API_KEY"],
+      "related": ["llm_config", "user_api_config"],
+      "source": "README.md#环境变量完整表"
+    },
+    {
+      "id": "worker",
+      "title": "后台任务 Worker",
+      "aliases": ["Worker", "任务队列", "automation_tasks", "后台任务"],
+      "summary": "独立进程执行发送/同步等异步任务，原子抢占+指数退避；无独立 worker 时 Web 内置轻量 Worker 兜底。",
+      "howto": "Docker 编排自动启动；本地 INAPP_WORKER=1 兜底。",
+      "config": ["INAPP_WORKER 默认 1", "WORKER_POLL_SECONDS 默认 3", "automation_tasks / automation_task_events 表"],
+      "related": ["outreach_send", "inbox_sync", "task_retry"],
+      "source": "README.md#环境变量 / AGENTS.md#Phase1"
+    },
+    {
+      "id": "task_retry",
+      "title": "任务重跑与事件",
+      "aliases": ["重跑", "任务事件", "rerun_task", "失败任务"],
+      "summary": "仅 failed/cancelled 任务可重跑（重置 attempts/error/available_at），全程记录 rerun 等事件到流水。",
+      "howto": "任务中心对失败任务点重跑。",
+      "config": ["app/services/task_service.py", "automation_task_events 表"],
+      "related": ["worker", "outreach_send"],
+      "source": "AGENTS.md#Phase2"
+    },
+    {
+      "id": "object_storage",
+      "title": "对象存储",
+      "aliases": ["对象存储", "附件存储", "storage_objects", "外置存储"],
+      "summary": "大体积原文/附件外置到 DATA_DIR/objects（内容寻址去重），索引在 storage_objects 表；可挂 NAS/S3。",
+      "howto": "由抓取/邮件同步自动写入，一般无需手动。",
+      "config": ["DATA_DIR/objects", "app/services/object_storage.py"],
+      "related": ["inbox_sync", "website_scrape", "sync_export_import"],
+      "source": "AGENTS.md#Phase0"
+    },
+    {
+      "id": "map",
+      "title": "客户地理分布地图",
+      "aliases": ["地图", "地理分布", "Leaflet", "定位"],
+      "summary": "Leaflet.js + MarkerCluster 展示客户城市级分布，亮/暗自适应；地理编码结果缓存。",
+      "howto": "「客户地图」页查看；未定位的客户可批量地理编码。",
+      "config": ["MAPBOX_ACCESS_TOKEN 可选", "geocode_cache 表"],
+      "related": ["geocoding", "customer_duplicate"],
+      "source": "README.md#辅助能力 / AGENTS.md"
+    },
+    {
+      "id": "geocoding",
+      "title": "地理编码",
+      "aliases": ["地理编码", "经纬度", "定位客户", "geocode"],
+      "summary": "按城市/国家调用 Mapbox 获取经纬度，结果缓存；用于地图打点与地理匹配。",
+      "howto": "地图页批量/单个触发。",
+      "config": ["MAPBOX_ACCESS_TOKEN", "geocode_cache 表：query_key / lat / lng"],
+      "related": ["map", "lead_scoring"],
+      "source": "README.md#辅助能力 / app/models/cache.py"
+    },
+    {
+      "id": "db_migration",
+      "title": "数据库迁移",
+      "aliases": ["迁移", "Alembic", "建表", "DB_AUTO_CREATE", "升级数据库"],
+      "summary": "生产用 Alembic 管理 schema（alembic upgrade head）；SQLite 开发模式可 DB_AUTO_CREATE=1 自动建表加列。",
+      "howto": "部署/升级前先备份，再执行 alembic upgrade head；存量库先 alembic stamp head。",
+      "config": ["DB_AUTO_CREATE", "alembic/versions/", "scripts/backup.sh / restore.sh"],
+      "related": ["sync_export_import", "object_storage"],
+      "source": "README.md#常见问题 / AGENTS.md#Phase0"
+    },
+    {
+      "id": "companion_pet",
+      "title": "AI 伙伴方大同",
+      "aliases": ["AI伙伴", "宠物", "方大同", "悬浮窗", "companion", "AI助手"],
+      "summary": "全局右下角 AI 悬浮伙伴：关键事件给一句鼓励反馈，点击展开多轮对话框（V7.2 起可检索项目内容回答）。",
+      "howto": "点击右下角宠物打开；「对话」页提问，「AI 设置」页配宠物专属模型。",
+      "config": ["service=companion_llm 独立 LLM 配置", "会话 TTL 1800s / 20 条上限", "限流 15 条/分钟", "COMPANION_CHAT_TIMEOUT 默认 180s"],
+      "related": ["user_api_config", "llm_config", "companion_knowledge"],
+      "source": "CHANGELOG.md#v7.1 / app/api/companion.py"
+    },
+    {
+      "id": "companion_knowledge",
+      "title": "AI 伙伴知识检索（V7.2）",
+      "aliases": ["知识检索", "证据", "带证据回答", "功能卡", "companion_knowledge"],
+      "summary": "V7.2 新增：AI 伙伴按客户编号/公司名检索客户档案与官网缓存、按功能关键词检索知识卡，生成带 [证据N] 的可追溯回答。",
+      "howto": "直接问『客户42的网站是什么样』『7维评分怎么算』；回答中的客户链接可点击跳转详情。",
+      "config": ["app/services/companion_retrieval.py", "app/services/companion_knowledge.json", "COMPANION_MAX_CONTENT_CHARS 默认 12000"],
+      "related": ["companion_pet", "website_cache", "customer_duplicate"],
+      "source": "docs/V7.2_AI伙伴知识检索设计.md"
+    }
+  ]
+}
