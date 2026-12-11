@@ -4,6 +4,7 @@
 
 let searchTimer = null, statusPollTimer = null;
 let currentPage = 1, currentPageSize = 50, totalPages = 1;
+let lastCheckedCheckbox = null; // Shift 连续多选的起点
 
 window.addEventListener('beforeunload', () => {
     if (statusPollTimer) { clearInterval(statusPollTimer); statusPollTimer = null; }
@@ -37,6 +38,7 @@ async function loadCustomers(resetPage) {
 
 // ── 渲染表格 ──
 function renderTable(data) {
+    lastCheckedCheckbox = null; // 列表重绘后重置选择起点
     const tbody = document.getElementById('customerTableBody');
     if (!data.customers || data.customers.length === 0) {
         tbody.innerHTML = `<tr><td colspan="10"><div class="table-empty-state"><i class="bi bi-inbox"></i>暂无匹配的客户数据</div></td></tr>`;
@@ -292,8 +294,27 @@ async function pollStatus() {
 }
 
 // ── 批量选择 & 删除 ──
+// Shift 连续多选：普通点击记录起点，Shift 点击时选中起点到终点之间的全部客户
+document.getElementById('customerTableBody').addEventListener('click', (e) => {
+    const cb = e.target.closest('.customer-checkbox');
+    if (!cb) return;
+    if (e.shiftKey && lastCheckedCheckbox) {
+        const boxes = Array.from(document.querySelectorAll('.customer-checkbox'));
+        const start = boxes.indexOf(lastCheckedCheckbox);
+        const end = boxes.indexOf(cb);
+        if (start !== -1 && end !== -1) {
+            const from = Math.min(start, end), to = Math.max(start, end);
+            for (let i = from; i <= to; i++) boxes[i].checked = true;
+            updateBatchDeleteBtn();
+            return;
+        }
+    }
+    lastCheckedCheckbox = cb;
+});
+
 function toggleSelectAll() {
     const checked = document.getElementById('selectAll').checked;
+    lastCheckedCheckbox = null;
     document.querySelectorAll('.customer-checkbox').forEach(cb => cb.checked = checked);
     updateBatchDeleteBtn();
 }
